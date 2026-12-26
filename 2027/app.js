@@ -31,10 +31,32 @@ function aviso(t, ruim) { const a = $('aviso'); a.textContent = t; a.className =
 
 // "1.500" e "1.500,00" valem mil e quinhentos. O que deixar dúvida é recusado.
 function dinheiro(t) {
-  t = String(t).replace(/r\$|\s/gi, '');
+  t = String(t).replace(/r\$|\s/gi, '').replace(/,$/, '');
   if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t) || /^\d+(,\d{1,2})?$/.test(t)) return Number(t.replace(/\./g, '').replace(',', '.'));
   if (/^\d+\.\d{1,2}$/.test(t)) return Number(t);
   return null;
+}
+
+const comCentavos = n => Number(n).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Põe os pontos enquanto a pessoa digita (1.500) e os centavos quando ela sai do campo (1.500,00)
+function campoDinheiro(el) {
+  let ponto = false;  // a vírgula de agora veio da tecla "."? Então "1.500" ainda pode virar mil e quinhentos
+  const arrumar = () => { const n = dinheiro(el.value); if (n !== null) el.value = comCentavos(n); };
+  arrumar();
+  el.addEventListener('input', ev => {
+    if (!ev.inputType || /Paste|Drop|Replacement/.test(ev.inputType)) { ponto = false; if (dinheiro(el.value) !== null) return arrumar(); }
+    let t = el.value, i = el.selectionStart ?? t.length;
+    const tecla = ev.data ? ev.data.slice(-1) : '';
+    if (tecla === '.' && i > 0) { const outra = t.includes(','); t = t.slice(0, i - 1) + (outra ? '' : ',') + t.slice(i); if (outra) i--; else ponto = true; } else if (tecla === ',') ponto = false;
+    const direita = t.slice(i).replace(/[^\d,]/g, '').length, limpo = t.replace(/[^\d,]/g, ''), v = limpo.indexOf(',');
+    let int = v < 0 ? limpo : limpo.slice(0, v), cent = v < 0 ? null : limpo.slice(v + 1).replace(/,/g, '');
+    if (cent !== null && cent.length > 2) { if (ponto) { int += cent; cent = null; ponto = false; } else cent = cent.slice(0, 2); }
+    int = int.replace(/^0+(?=\d)/, '');
+    const novo = (int || (cent !== null ? '0' : '')).replace(/\B(?=(\d{3})+$)/g, '.') + (cent !== null ? ',' + cent : '');
+    let p = novo.length; for (let falta = direita; falta > 0 && p > 0; p--) if (/[\d,]/.test(novo[p - 1])) falta--;
+    el.value = novo; el.setSelectionRange(p, p);
+  });
+  el.addEventListener('blur', arrumar);
 }
 
 // ---------- falar com o banco ----------
@@ -77,6 +99,7 @@ function form({ id, campos, botao, enviar, principal = true, extra, aoMudar, sem
     else if (c.tipo === 'texto') el = h('textarea', { id: i, value: v, maxlength: 1000 });
     else if (c.tipo === 'marca') el = h('input', { id: i, type: 'checkbox', checked: antes[c.nome] ?? !!c.valor });
     else el = h('input', { id: i, value: v, type: c.tipo === 'data' ? 'date' : c.tipo === 'link' ? 'url' : c.tipo === 'numero' ? 'number' : 'text', inputmode: c.tipo === 'dinheiro' ? 'decimal' : null, min: c.min ?? (c.tipo === 'numero' ? 1 : null), max: c.max, step: c.passo, placeholder: c.dica, maxlength: 300, autocomplete: 'off' });
+    if (c.tipo === 'dinheiro') campoDinheiro(el);
     els[c.nome] = el; el.addEventListener('input', guardar); el.addEventListener('change', guardar);
     if (c.tipo === 'marca') return h('div', { class: 'campo marca larga' }, h('label', { for: i }, el, c.rot));
     return h('div', { class: 'campo' + (c.larga || c.tipo === 'texto' ? ' larga' : '') }, h('label', { for: i }, c.rot, c.obrig === false && c.tipo !== 'lista' ? ' (se tiver)' : ''), el, c.ajuda && h('small', null, c.ajuda));
