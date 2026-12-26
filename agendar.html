@@ -128,7 +128,7 @@
     <button type="button" id="q-produtor" onclick="quem('produtor')">Produtor(a) da Corpo Rastreado<small>área da equipe · pede login</small></button>
     <button type="button" id="q-externo" onclick="quem('externo')">Não sou da Corpo Rastreado<small>mas quero usar um espaço na Casa Farofa</small></button>
   </div>
-  <div id="restrito" class="aviso oculto"><b>Área da equipe da Corpo Rastreado.</b> Para pedir espaço como produtor(a), entre antes com o seu link pessoal.<br><br><a class="pri" style="display:inline-block;width:auto;text-decoration:none" href="sistema.html">Entrar na Área dxs Produtores</a></div>
+  <div id="restrito" class="aviso oculto"><b>Área da equipe da Corpo Rastreado.</b> Para pedir espaço como produtor(a), entre antes com o seu e-mail e o código que chega na hora.<br><br><a class="pri" style="display:inline-block;width:auto;text-decoration:none" href="sistema.html">Entrar na Área dxs Produtores</a></div>
   </section>
 
   <div id="passo2" class="oculto">
@@ -237,6 +237,7 @@
     <p class="ajuda">Marque cada regra para confirmar que leu e aceita:</p>
       <div class="opcoes" id="o-regras"></div>
     <div id="erro-envio" class="erro oculto"></div>
+    <div id="reentrada" class="aviso oculto"></div>
     <button type="button" class="pri" id="enviar" onclick="enviar()">Enviar pedido</button>
     </section>
   </div>
@@ -490,6 +491,32 @@ function validar() {
   return f;
 }
 
+// Entrada vencida: pede o código aqui mesmo, sem perder o que foi preenchido, e envia o pedido em seguida.
+var RE_EMAIL = '';
+function reentrar() {
+  try { RE_EMAIL = sessionStorage.getItem('cf_email') || ''; } catch (e) {}
+  TOKEN = '';
+  $('reentrada').innerHTML = '<b>Confirme que é você.</b> Por segurança, a entrada vale por 2 horas. O que você preencheu continua aqui.' +
+    (RE_EMAIL ? '<p>Vamos enviar um código para <b>' + esc(RE_EMAIL) + '</b>.</p>' : '<label for="reEmail">E-mail do seu cadastro</label><input id="reEmail" type="email" autocomplete="email">') +
+    '<button type="button" class="sec grande" onclick="rePedir()">Enviar código por e-mail</button>' +
+    '<div id="re2" class="oculto"><label for="reCod">Código de 6 números</label><input id="reCod" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button type="button" class="pri" onclick="reConfirmar()">Confirmar e enviar o pedido</button></div><div id="reErro" class="erro oculto"></div>';
+  mostrar('reentrada', true); mostrar('enviar', false); irPara('reentrada');
+}
+function reErro(e) { $('reErro').textContent = e.message; mostrar('reErro', true); }
+function rePedir() {
+  if ($('reEmail')) RE_EMAIL = $('reEmail').value.trim();
+  mostrar('reErro', false);
+  chamar('pub_codigo', { email: RE_EMAIL }).then(function () { mostrar('re2', true); $('reCod').focus(); }).catch(reErro);
+}
+function reConfirmar() {
+  mostrar('reErro', false);
+  chamar('pub_entrar', { email: RE_EMAIL, codigo: $('reCod').value }).then(function (r) {
+    TOKEN = r.t;
+    try { sessionStorage.setItem('cf_token', r.t); sessionStorage.setItem('cf_exp', String(Date.now() + 2 * 60 * 60 * 1000)); sessionStorage.setItem('cf_email', RE_EMAIL.toLowerCase()); } catch (e) {}
+    mostrar('reentrada', false); mostrar('enviar', true); $('reentrada').innerHTML = ''; enviar();
+  }).catch(reErro);
+}
+
 function enviar() {
   var v = function (id) { return $(id).value.trim(); };
   var f = validar();
@@ -508,7 +535,7 @@ function enviar() {
   chamar('pub_pedido', d).then(function () {
     $('formulario').className = 'oculto';
     $('pronto').innerHTML = '<b>Pedido enviado!</b><br>Enviamos uma cópia para ' + esc(d.email) + '. Atenção: o horário <b>ainda não está confirmado</b>. A equipe confere a agenda e responde por e-mail. Para continuar a conversa, responda a esse e-mail.';   mostrar('pronto', true); window.scrollTo(0, 0);
-  }).catch(function (e) { $('enviar').disabled = false; $('erro-envio').textContent = e.message; mostrar('erro-envio', true); DISP = {}; abrirMes(); if ($('dia').value) carregarDia(); });
+  }).catch(function (e) { $('enviar').disabled = false; if (TIPO === 'produtor' && e.message.indexOf('Sua entrada venceu') === 0) { reentrar(); return; } $('erro-envio').textContent = e.message; mostrar('erro-envio', true); DISP = {}; abrirMes(); if ($('dia').value) carregarDia(); });
 }
 montar();
 if (window.matchMedia('(min-width: 980px)').matches) $('valores').open = true;
