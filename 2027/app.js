@@ -1,0 +1,398 @@
+'use strict';
+(() => {
+const CFG = window.CR_CONFIG;
+// Guarda antes de o supabase-js limpar o endereço: o link do e-mail volta com o resultado depois do #
+const VOLTA = new URLSearchParams(location.hash.slice(1));
+const sb = supabase.createClient(CFG.url, CFG.chave, { auth: { flowType: 'implicit', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+const $ = id => document.getElementById(id);
+let EU = null, LISTAS = null, vez = 0;
+
+// ---------- montar a tela (texto sempre entra como texto, nunca como código) ----------
+function h(tag, at, ...filhos) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(at || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'open') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...filhos.flat(9).filter(f => f !== null && f !== undefined && f !== false && f !== '').map(f => f instanceof Node ? f : String(f)));
+  return e;
+}
+const brl = n => n === null || n === undefined ? '–' : Number(n).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const data = d => d ? d.slice(0, 10).split('-').reverse().join('/') : '';
+const quando = t => new Date(t).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' });
+const hoje = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+const periodo = c => !c.data_inicio ? 'Sem data' : c.data_fim && c.data_fim !== c.data_inicio ? data(c.data_inicio) + ' a ' + data(c.data_fim) : data(c.data_inicio);
+const plural = (n, um, varios) => n + ' ' + (Number(n) === 1 ? um : varios);
+const semAcento = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9' -]/g, ' ').replace(/\s+/g, ' ').trim();
+let relogio;
+function aviso(t, ruim) { const a = $('aviso'); a.textContent = t; a.className = ruim ? 'ruim' : ''; clearTimeout(relogio); relogio = setTimeout(() => { a.textContent = ''; }, ruim ? 9000 : 4000); }
+
+// "1.500" e "1.500,00" valem mil e quinhentos. O que deixar dúvida é recusado.
+function dinheiro(t) {
+  t = String(t).replace(/r\$|\s/gi, '');
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(t) || /^\d+(,\d{1,2})?$/.test(t)) return Number(t.replace(/\./g, '').replace(',', '.'));
+  if (/^\d+\.\d{1,2}$/.test(t)) return Number(t);
+  return null;
+}
+
+// ---------- falar com o banco ----------
+function traduz(e) {
+  const m = (e && e.message) || '', c = e && e.code;
+  if (c === 'P0001') return m;
+  if (/fetch|network|load failed/i.test(m)) return 'Sem conexão. O que você preencheu continua aqui; tente de novo.';
+  if (c === 'PGRST301' || c === 'PGRST303' || /jwt/i.test(m)) return 'Sua entrada venceu. Recarregue a página e entre de novo.';
+  if (c === '42501') return 'Você não tem permissão para fazer isso.';
+  if (c === '23505') return 'Isto já está cadastrado.';
+  if (c === '23514' || c === '22P02' || c === '22007' || c === '22003') return 'Algum campo está em formato errado. Confira e tente de novo.';
+  console.error(e);
+  return 'Não consegui salvar. Tente de novo.' + (c ? ' (código ' + c + ')' : '');
+}
+async function q(p) { let r; try { r = await p; } catch (e) { throw new Error(traduz(e)); } if (r.error) throw new Error(traduz(r.error)); return r.data; }
+const rpc = (f, a) => q(sb.rpc(f, a));
+async function mudou(p) { const r = await q(p.select('id')); if (!r.length) throw new Error('Nada foi salvo. Talvez você não tenha permissão, ou o registro mudou. Recarregue a página.'); return r; }
+const fin = () => EU && (EU.perfil === 'financeiro' || EU.perfil === 'administrador');
+async function listas() {
+  if (!LISTAS) {
+    const [rubricas, empresas, usuarios, tipos] = await Promise.all([
+      q(sb.from('rubricas').select('*').eq('ativa', true).order('id')), q(sb.from('empresas_pagadoras').select('id,nome,cnpj').eq('ativa', true).order('nome')),
+      q(sb.from('usuarios').select('id,nome').eq('ativo', true).order('nome')), q(sb.from('tipos_documento').select('*'))]);
+    LISTAS = { rubricas, empresas, usuarios, tipos };
+  }
+  return LISTAS;
+}
+
+// ---------- formulário padrão: confere, guarda o que foi digitado e só limpa depois de salvo ----------
+const memo = { ler(k) { try { return JSON.parse(sessionStorage.getItem('cr:' + k)); } catch { return null; } }, por(k, v) { try { sessionStorage.setItem('cr:' + k, JSON.stringify(v)); } catch { } }, tirar(k) { try { sessionStorage.removeItem('cr:' + k); } catch { } } };
+let nid = 0;
+function form({ id, campos, botao, enviar, principal = true, extra, aoMudar, semMemo }) {
+  const antes = (!semMemo && memo.ler(id)) || {}, els = {}, erro = h('p', { class: 'erro oculto', role: 'alert' });
+  const guardar = () => { erro.classList.add('oculto'); const v = {}; for (const c of campos) v[c.nome] = els[c.nome].type === 'checkbox' ? els[c.nome].checked : els[c.nome].value; if (!semMemo) memo.por(id, v); if (aoMudar) aoMudar(v, els); };
+  const linhas = campos.map(c => {
+    const i = 'c' + (++nid), v = antes[c.nome] ?? c.valor ?? '';
+    let el;
+    if (c.tipo === 'pessoa') { const b = buscaPessoa(i, antes[c.nome] || '', antes[c.nome + '_t'] || ''); els[c.nome] = b.valor; b.valor.addEventListener('change', guardar); return h('div', { class: 'campo larga' }, h('label', { for: i }, c.rot), b.no); }
+    if (c.tipo === 'lista') { el = h('select', { id: i }, h('option', { value: '' }, c.vazio || 'Escolha'), c.opcoes.map(o => h('option', { value: o.id }, o.nome))); el.value = v; if (el.selectedIndex < 0) el.value = ''; }
+    else if (c.tipo === 'texto') el = h('textarea', { id: i, value: v, maxlength: 1000 });
+    else if (c.tipo === 'marca') el = h('input', { id: i, type: 'checkbox', checked: antes[c.nome] ?? !!c.valor });
+    else el = h('input', { id: i, value: v, type: c.tipo === 'data' ? 'date' : c.tipo === 'link' ? 'url' : c.tipo === 'numero' ? 'number' : 'text', inputmode: c.tipo === 'dinheiro' ? 'decimal' : null, min: c.min ?? (c.tipo === 'numero' ? 1 : null), max: c.max, step: c.passo, placeholder: c.dica, maxlength: 300, autocomplete: 'off' });
+    els[c.nome] = el; el.addEventListener('input', guardar); el.addEventListener('change', guardar);
+    if (c.tipo === 'marca') return h('div', { class: 'campo marca larga' }, h('label', { for: i }, el, c.rot));
+    return h('div', { class: 'campo' + (c.larga || c.tipo === 'texto' ? ' larga' : '') }, h('label', { for: i }, c.rot, c.obrig === false && c.tipo !== 'lista' ? ' (se tiver)' : ''), el, c.ajuda && h('small', null, c.ajuda));
+  });
+  const b = h('button', { class: principal ? 'pri' : '', type: 'submit' }, botao);
+  const falha = (t, el) => { erro.textContent = t; erro.classList.remove('oculto'); if (el) el.focus(); };
+  const f = h('form', { novalidate: true, onsubmit: async ev => {
+    ev.preventDefault(); erro.classList.add('oculto');
+    const v = {};
+    for (const c of campos) {
+      const el = els[c.nome], t = el.type === 'checkbox' ? el.checked : el.value.trim();
+      if (c.tipo === 'marca') { v[c.nome] = t; continue; }
+      if (el.validity && el.validity.badInput) return falha(c.rot + ': valor incompleto ou errado.', el);
+      if (!t) { if (c.obrig !== false) return falha('Preencha: ' + c.rot + '.', el); v[c.nome] = null; continue; }
+      if (c.tipo === 'dinheiro') { v[c.nome] = dinheiro(t); if (v[c.nome] === null) return falha(c.rot + ': escreva como 1.500,00.', el); }
+      else if (c.tipo === 'numero') { const n = Number(t); if (!(n >= (c.min ?? 1)) || n > (c.max ?? 999) || (!c.passo && !Number.isInteger(n))) return falha(c.rot + ': confira o número.', el); v[c.nome] = n; }
+      else if (c.tipo === 'data') { const a = Number(hoje().slice(0, 4)), y = Number(t.slice(0, 4)); if (y < a - 2 || y > a + 3) return falha(c.rot + ': confira o ano.', el); if (c.max && t > c.max) return falha(c.rot + ': a data não pode ser no futuro.', el); v[c.nome] = t; }
+      else if (c.tipo === 'link') { if (!/^https:\/\/[^\s<>"']+$/i.test(t)) return falha(c.rot + ': cole o endereço completo, começando com https://', el); v[c.nome] = t; }
+      else v[c.nome] = t;
+    }
+    b.disabled = true;
+    try { await enviar(v); memo.tirar(id); } catch (e) { falha(e.message); } finally { b.disabled = false; }
+  } }, h('div', { class: 'grade' }, linhas), erro, h('div', { class: 'linha' }, b, extra));
+  f.els = els;
+  return f;
+}
+// Limpa o que ficou guardado do formulário antes de redesenhar a tela
+const pronto = (id, texto) => { memo.tirar(id); if (texto) aviso(texto); };
+
+function buscaPessoa(id, idAntes, nomeAntes) {
+  const valor = h('input', { type: 'hidden', value: idAntes }), achados = h('div', { class: 'achados' });
+  const escolher = p => { valor.value = p.id; campo.value = p.nome; achados.replaceChildren(); valor.dispatchEvent(new Event('change')); };
+  let n = 0, tempo;
+  const campo = h('input', { id, type: 'text', value: nomeAntes, autocomplete: 'off', placeholder: 'Digite o nome', maxlength: 120, oninput: () => {
+    valor.value = ''; clearTimeout(tempo); const eu = ++n, t = campo.value.trim();
+    if (t.length < 2) return achados.replaceChildren();
+    tempo = setTimeout(async () => {
+      try {
+        const [a, b] = await Promise.all([q(sb.from('pessoas').select('id,nome,nome_artistico').eq('ativa', true).ilike('nome_busca', '%' + semAcento(t) + '%').order('nome').limit(8)), rpc('pessoas_parecidas', { p_nome: t })]);
+        if (eu !== n) return;
+        const vistos = new Set(), todos = [...a, ...b].filter(p => !vistos.has(p.id) && vistos.add(p.id)), igual = todos.some(p => semAcento(p.nome) === semAcento(t));
+        achados.replaceChildren(...todos.map(p => h('button', { type: 'button', onclick: () => escolher(p) }, p.nome, p.nome_artistico ? ' (' + p.nome_artistico + ')' : '')),
+          !igual && t.length > 4 ? h('button', { type: 'button', onclick: async ev => { ev.target.disabled = true; try { const [p] = await q(sb.from('pessoas').insert({ nome: t }).select('id,nome')); escolher(p); aviso(p.nome + ' entrou no cadastro.'); } catch (e) { aviso(e.message, true); ev.target.disabled = false; } } }, h('b', null, '+ Cadastrar “' + t + '” como pessoa nova')) : '',
+          todos.length ? '' : h('p', null, 'Ninguém com esse nome no cadastro.'));
+      } catch (e) { if (eu === n) achados.replaceChildren(h('p', null, e.message)); }
+    }, 250);
+  } });
+  return { valor, no: h('div', { class: 'busca' }, campo, valor, achados) };
+}
+
+// Janela própria, para pedir motivo ou confirmar
+function janela(titulo, texto, campos, botao, enviar) {
+  const fora = document.activeElement, d = h('dialog', null);
+  const fechar = () => { d.close(); };
+  const f = form({ id: 'janela', semMemo: true, campos, botao, enviar: async v => { await enviar(v); fechar(); }, extra: h('button', { type: 'button', onclick: fechar }, 'Voltar') });
+  d.append(h('h2', null, titulo), texto ? h('p', null, texto) : '', f);
+  d.addEventListener('close', () => { d.remove(); if (fora && fora.isConnected) fora.focus(); });
+  document.body.append(d); d.showModal();
+}
+const motivo = (rot = 'Motivo') => ({ nome: 'motivo', rot, tipo: 'texto' });
+function acao(rotulo, fazer, classe = 'peq') {
+  return h('button', { type: 'button', class: classe, onclick: async ev => { const b = ev.currentTarget; b.disabled = true; try { await fazer(); } catch (e) { aviso(e.message, true); } finally { b.disabled = false; } } }, rotulo);
+}
+
+// ---------- entrada ----------
+function mostrar(...n) { $('tela').replaceChildren(...n); }
+function topo() {
+  const r = location.hash;
+  $('topo').replaceChildren(...(EU ? [h('a', { class: 'logo', href: '#/' }, 'corpo rastreado'), h('nav', null,
+    h('a', { href: '#/', class: r === '#/' || r === '' ? 'at' : '' }, 'Contratações'), h('a', { href: '#/nova', class: r.startsWith('#/nova') ? 'at' : '' }, 'Nova contratação'),
+    h('span', { class: 'mut' }, EU.nome), h('button', { class: 'peq', type: 'button', onclick: sair }, 'Sair'))] : []));
+}
+async function sair() { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('cr:')) sessionStorage.removeItem(k); } catch { } EU = null; LISTAS = null; await sb.auth.signOut({ scope: 'local' }); history.replaceState(null, '', location.pathname); entrada(); }
+function erroEntrada(e) {
+  const c = e.code || '', m = e.message || '';
+  if (c === 'over_email_send_rate_limit' || /rate limit|security purposes/i.test(m)) return 'Muitos e-mails pedidos em pouco tempo. Espere um pouco: na fase de testes são só 2 por hora.';
+  if (c === 'otp_expired' || /expired|invalid/i.test(m)) return 'Código errado ou vencido. Confira os números ou peça outro e-mail.';
+  if (/fetch|network|load failed/i.test(m)) return 'Sem conexão. Tente de novo.';
+  return 'Não consegui enviar agora. Tente de novo em alguns minutos.';
+}
+function entrada(recado) {
+  topo(); const bloco = h('section', { class: 'bloco entrada' }); mostrar(bloco);
+  const pedir = () => {
+    bloco.replaceChildren(h('h1', null, 'Entrar'), h('p', { class: 'mut' }, 'Escreva seu e-mail. Você recebe uma mensagem para entrar, sem senha.'), recado ? h('p', { class: 'erro' }, recado) : '',
+      form({ id: 'entrar', campos: [{ nome: 'email', rot: 'E-mail', larga: true }], botao: 'Enviar e-mail para entrar', enviar: async v => {
+        const email = v.email.toLowerCase();
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Confira o e-mail.');
+        const { error } = await sb.auth.signInWithOtp({ email, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
+        // Não conta se o e-mail tem ou não cadastro
+        if (error && error.code !== 'otp_disabled' && !/signups not allowed/i.test(error.message)) throw new Error(erroEntrada(error));
+        recado = ''; conferir(email);
+      } }));
+    const i = bloco.querySelector('input'); i.type = 'email'; i.autocomplete = 'email'; i.focus();
+  };
+  const conferir = email => {
+    const f = form({ id: 'codigo', semMemo: true, campos: [{ nome: 'codigo', rot: 'Código', larga: true }], botao: 'Entrar', enviar: async v => {
+      const token = v.codigo.replace(/\D/g, ''); if (token.length < 6) throw new Error('O código tem pelo menos 6 números.');
+      const { error } = await sb.auth.verifyOtp({ email, token, type: 'email' }); if (error) throw new Error(erroEntrada(error));
+      await iniciar();
+    }, extra: h('button', { class: 'txt', type: 'button', onclick: pedir }, 'Usar outro e-mail') });
+    const i = f.els.codigo; i.className = 'codigo'; i.inputMode = 'numeric'; i.autocomplete = 'one-time-code'; i.maxLength = 10;
+    bloco.replaceChildren(h('h1', null, 'Veja seu e-mail'), h('p', null, 'Se ', h('b', null, email), ' tiver acesso, a mensagem chega em instantes. Olhe também o spam.'),
+      h('p', { class: 'nota' }, 'Se vier um link, é só clicar nele. Se vier um código, escreva aqui.'), f); i.focus();
+  };
+  pedir();
+}
+async function iniciar() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) { EU = null; return entrada(VOLTA.get('error') ? 'O link do e-mail venceu ou já foi usado. Peça outro.' : ''); }
+  try { const [u] = await q(sb.from('usuarios').select('id,nome,email,perfil,ativo').eq('id', session.user.id)); EU = u && u.ativo ? u : null; }
+  catch (e) { return mostrar(h('section', { class: 'bloco' }, h('p', null, e.message), acao('Tentar de novo', iniciar, 'pri'))); }
+  if (!EU) return mostrar(h('section', { class: 'bloco entrada' }, h('h1', null, 'Falta liberar seu acesso'), h('p', null, 'Seu e-mail foi confirmado. Agora uma pessoa administradora precisa ligar o seu acesso.'), h('div', { class: 'linha' }, acao('Já liberaram', iniciar, 'pri'), acao('Sair', sair, ''))));
+  if (!location.hash.startsWith('#/')) history.replaceState(null, '', location.pathname + '#/');
+  rota();
+}
+async function rota() {
+  if (!EU) return;
+  const eu = ++vez, r = location.hash; topo(); window.scrollTo(0, 0);
+  mostrar(h('p', { class: 'bloco' }, 'Carregando…'));
+  try {
+    const m = r.match(/^#\/ficha\/(\d+)/);
+    const n = m ? await ficha(Number(m[1])) : r.startsWith('#/nova') ? await nova() : await lista();
+    if (eu === vez) mostrar(...[n].flat());
+  } catch (e) { if (eu === vez) mostrar(h('section', { class: 'bloco' }, h('p', { class: 'erro' }, e.message), acao('Tentar de novo', rota, 'pri'))); }
+}
+
+// ---------- lista ----------
+const SIT = { em_risco: ['Em risco: o Sesc ainda não aprovou', 'alerta'], confirmada: ['Confirmada', 'ok'], encerrada: ['Encerrada', ''], cancelada: ['Cancelada', 'ruim'] };
+const tag = (t, c) => h('span', { class: 'tag ' + (c || '') }, t);
+async function lista() {
+  const cs = await q(sb.from('v_contratacoes').select('*').order('data_inicio', { nullsFirst: false }).order('id'));
+  const ativa = c => c.situacao === 'em_risco' || c.situacao === 'confirmada';
+  const F = [['Em andamento', ativa], ['Em risco', c => c.situacao === 'em_risco'], ['Com atraso', c => ativa(c) && c.atrasados > 0], ['Encerradas e canceladas', c => !ativa(c)]];
+  let f = memo.ler('filtro') || 0, t = '';
+  const filtros = h('div', { class: 'filtros' }), corpo = h('div', null);
+  const desenha = () => {
+    filtros.replaceChildren(...F.map(([n, fn], i) => h('button', { type: 'button', class: 'peq', 'aria-pressed': String(i === f), onclick: () => { f = i; memo.por('filtro', i); desenha(); } }, n + ' (' + cs.filter(fn).length + ')')));
+    const v = cs.filter(F[f][1]).filter(c => semAcento([c.espetaculo, c.local, c.cidade].join(' ')).includes(semAcento(t)));
+    corpo.replaceChildren(...(v.length ? v.map(c => h('a', { class: 'cartao', href: '#/ficha/' + c.id },
+      h('div', { class: 'linha entre' }, h('h3', null, c.espetaculo), tag(...SIT[c.situacao])),
+      h('div', null, c.local, ' · ', periodo(c), c.apresentacoes ? ' · ' + plural(c.apresentacoes, 'apresentação', 'apresentações') : ''),
+      ativa(c) && c.passo_atual ? h('div', { class: 'agora' }, h('b', null, 'Agora: ' + c.nome_passo), ' · com ' + c.com_quem, c.ate_quando ? ' · até ' + data(c.ate_quando) : '', c.atrasados ? [' ', tag(plural(c.atrasados, 'passo atrasado', 'passos atrasados'), 'ruim')] : '') : ''))
+      : [h('p', { class: 'mut' }, cs.length ? 'Nenhuma contratação aqui.' : 'Ainda não há contratações. Comece pela primeira.')]));
+  };
+  desenha();
+  return h('section', { class: 'bloco' }, h('div', { class: 'linha entre' }, h('h1', null, 'Contratações'), h('a', { class: 'bot pri', href: '#/nova' }, 'Nova contratação')), filtros,
+    cs.length > 5 ? h('div', { class: 'campo' }, h('input', { type: 'search', 'aria-label': 'Procurar', placeholder: 'Procurar peça ou unidade', oninput: e => { t = e.target.value; desenha(); } })) : '', corpo);
+}
+
+// ---------- nova contratação ----------
+async function nova() {
+  const FORM = 'nova_contratacao';
+  const [pecas, locais, antigas, ras] = await Promise.all([q(sb.from('espetaculos').select('id,nome').eq('ativo', true).order('nome')), q(sb.from('locais').select('id,nome,cidade').eq('ativo', true).order('nome')),
+    q(sb.from('v_contratacoes').select('id,espetaculo,local,data_inicio,data_fim').neq('situacao', 'cancelada').order('id', { ascending: false })), q(sb.from('rascunhos').select('dados,versao,atualizado_em').eq('formulario', FORM).eq('referencia', ''))]);
+  let r = ras[0], versao = r ? r.versao : 0, chave = (r && r.dados.chave) || crypto.randomUUID(), tempo, fila = Promise.resolve(), acabou = false, conflito = false;
+  // O rascunho do servidor vale mais: pode ter vindo de outro aparelho
+  memo.tirar(FORM);
+  const estado = h('p', { class: 'mut', role: 'status' }, r ? 'Continuando de onde você parou, em ' + quando(r.atualizado_em) + '.' : 'O que você preencher fica guardado sozinho.');
+  const lado = h('div', null), temConteudo = v => Object.values(v).some(x => x);
+  const salvar = v => { fila = fila.then(async () => {
+    if (acabou || conflito) return;
+    try {
+      const s = await rpc('salvar_rascunho', { p_formulario: FORM, p_dados: { ...v, chave }, p_versao: versao });
+      if (s.salvo) { versao = s.versao; estado.textContent = 'Guardado às ' + new Date(s.em).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) + '. Você pode continuar em outro aparelho.'; }
+      else { conflito = true; estado.replaceChildren('Este rascunho mudou em outro aparelho. ', h('button', { class: 'txt', type: 'button', onclick: rota }, 'Abrir a versão mais nova')); }
+    } catch (e) { estado.textContent = 'Ainda não consegui guardar: ' + e.message; }
+  }); return fila; };
+  let peca = null, nn = 0;
+  const equipe = async (v, els) => {
+    if (v.espetaculo === peca) return; peca = v.espetaculo; const eu = ++nn;
+    const nome = (pecas.find(p => String(p.id) === peca) || {}).nome, ops = antigas.filter(c => c.espetaculo === nome), antes = els.repetir.value;
+    els.repetir.replaceChildren(h('option', { value: '' }, ops.length ? 'Não, começar com a equipe fixa' : 'Ainda não há outra desta peça'), ...ops.map(c => h('option', { value: c.id }, c.local + ', ' + periodo(c)))); els.repetir.value = ops.some(c => String(c.id) === String(antes)) ? antes : '';
+    if (!peca) return lado.replaceChildren();
+    try {
+      const eq = await q(sb.from('espetaculo_equipe').select('id,funcao,valor_referencia,pessoas(nome),rubricas(nome)').eq('espetaculo_id', peca).eq('ativo', true).order('id'));
+      if (eu !== nn) return;
+      lado.replaceChildren(h('h3', null, 'Equipe fixa desta peça'), eq.length ? h('div', null, eq.map(e => h('div', { class: 'item' }, h('div', null, h('b', null, e.pessoas.nome), h('small', null, e.funcao || e.rubricas.nome)), h('span', { class: 'valor' }, brl(e.valor_referencia)))), h('p', { class: 'mut' }, 'Entra sozinha na contratação. Se alguém não puder ir, você troca na ficha.')) : h('p', { class: 'mut' }, 'Esta peça ainda não tem equipe fixa. Você inclui as pessoas na ficha.'));
+    } catch (e) { if (eu === nn) lado.replaceChildren(h('p', { class: 'erro' }, e.message)); }
+  };
+  const v0 = r ? r.dados : {};
+  const f = form({ id: FORM, semMemo: true, campos: [
+    { nome: 'espetaculo', rot: 'Peça', tipo: 'lista', opcoes: pecas, valor: v0.espetaculo, larga: true },
+    { nome: 'local', rot: 'Unidade ou lugar', tipo: 'lista', opcoes: locais.map(l => ({ id: l.id, nome: l.nome + (l.cidade ? ' (' + l.cidade + ')' : '') })), valor: v0.local, larga: true },
+    { nome: 'inicio', rot: 'Primeira data', tipo: 'data', valor: v0.inicio, obrig: false }, { nome: 'fim', rot: 'Última data', tipo: 'data', valor: v0.fim, obrig: false },
+    { nome: 'apres', rot: 'Quantas apresentações', tipo: 'numero', valor: v0.apres, max: 200 },
+    { nome: 'repetir', rot: 'Repetir orçamento e equipe de outra vez?', tipo: 'lista', vazio: 'Não', opcoes: antigas.map(c => ({ id: c.id, nome: c.local + ', ' + periodo(c) })), valor: v0.repetir, obrig: false, larga: true }],
+    botao: 'Criar contratação', aoMudar: (v, els) => { equipe(v, els); clearTimeout(tempo); tempo = setTimeout(() => { if (versao || temConteudo(v)) salvar(v); }, 700); },
+    enviar: async v => {
+      if (v.inicio && v.fim && v.fim < v.inicio) throw new Error('A última data é antes da primeira.');
+      clearTimeout(tempo);
+      const a = { p_local: Number(v.local), p_data_inicio: v.inicio, p_data_fim: v.fim, p_apresentacoes: v.apres, p_chave: chave };
+      // A mesma chave impede criar duas vezes, mesmo se a internet cair no meio
+      const id = v.repetir ? await rpc('repetir_contratacao', { ...a, p_origem: Number(v.repetir) }) : await rpc('criar_contratacao', { ...a, p_espetaculo: Number(v.espetaculo) });
+      acabou = true; await fila;
+      try { await orcamentoDaEquipe(id); } catch { aviso('Criada, mas o orçamento não foi preenchido. Use o botão “Preencher com a equipe” no passo 2.', true); }
+      try { await q(sb.from('rascunhos').delete().eq('formulario', FORM).eq('referencia', '')); } catch { }
+      location.hash = '#/ficha/' + id;
+    }, extra: r ? acao('Limpar e começar de novo', async () => { acabou = true; clearTimeout(tempo); await fila; await q(sb.from('rascunhos').delete().eq('formulario', FORM).eq('referencia', '')); rota(); }, 'txt') : '' });
+  equipe({ espetaculo: f.els.espetaculo.value }, f.els);
+  return h('section', { class: 'bloco' }, h('h1', null, 'Nova contratação'), estado, f, lado);
+}
+
+// Monta as linhas do orçamento a partir da equipe, sem digitar de novo. Primeiro põe as novas, depois tira as antigas.
+async function orcamentoDaEquipe(id) {
+  const [ver] = await q(sb.from('orcamento_versoes').select('id,travada').eq('contratacao_id', id).eq('tipo', 'enviado').order('numero', { ascending: false }).limit(1));
+  if (!ver || ver.travada) throw new Error('Este orçamento já está travado.');
+  const [eq, li] = await Promise.all([q(sb.from('v_equipe').select('*').eq('contratacao_id', id).is('removida_em', null).order('id')), q(sb.from('orcamento_linhas').select('id,rubrica_id').eq('versao_id', ver.id))]);
+  if (!eq.length) return;
+  const g = new Map();
+  for (const e of eq) { const k = [e.rubrica_id, e.quantidade, e.valor_unitario].join('|'), l = g.get(k); if (l) l.pessoas++; else g.set(k, { versao_id: ver.id, rubrica_id: e.rubrica_id, pessoas: 1, quantidade: e.quantidade, valor_unitario: e.valor_unitario ?? 0, ordem: e.rubrica_id }); }
+  await q(sb.from('orcamento_linhas').insert([...g.values()]));
+  // Sai também a rubrica que exige nome e não tem mais ninguém na equipe
+  const rub = new Set([...eq.map(e => e.rubrica_id), ...(await listas()).rubricas.filter(r => r.precisa_nome).map(r => r.id)]), velhas = li.filter(l => rub.has(l.rubrica_id)).map(l => l.id);
+  if (velhas.length) await q(sb.from('orcamento_linhas').delete().in('id', velhas));
+}
+
+// ---------- ficha ----------
+const PCAP = { enviada: ['Esperando resposta', 'alerta'], validada: ['Validada pela unidade', 'alerta'], devolvida: ['Voltou para ajuste', 'ruim'], aprovada: ['Aprovada', 'ok'], recusada: ['Recusada', 'ruim'] };
+const DOC = { ok: ['Certo', 'ok'], conferir: ['Falta conferir', 'alerta'], refazer: ['Refazer: a equipe mudou', 'ruim'], vencido: ['Vencido', 'ruim'], vence_antes: ['Vence antes da apresentação', 'ruim'], falta: ['Falta', 'ruim'] };
+const PAG = { a_pedir_nota: ['Pedir a nota', ''], nota_pedida: ['Nota pedida', 'alerta'], nota_recebida: ['Nota recebida', 'alerta'], pago: ['Pago', 'ok'], cancelado: ['Cancelado', ''] };
+let aberto = null, fichaId = null;
+async function ficha(id) {
+  if (fichaId !== id) { fichaId = id; aberto = null; }
+  const L = await listas(), por = t => sb.from(t).select('*').eq('contratacao_id', id);
+  const [[c], [bruto]] = await Promise.all([q(sb.from('v_contratacoes').select('*').eq('id', id)), q(sb.from('contratacoes').select('*').eq('id', id))]);
+  if (!c) return h('section', { class: 'bloco' }, h('h1', null, 'Contratação não encontrada'), h('p', null, 'Ela não existe ou não está com você.'), h('a', { class: 'bot', href: '#/' }, 'Voltar para a lista'));
+  const [passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes] = await Promise.all([q(por('v_ficha_contratacao').order('passo')), q(por('v_equipe').order('id')),
+    q(por('orcamento_versoes').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_resumo').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_linhas').eq('tipo', 'enviado').order('ordem').order('id')), rpc('pendencias_orcamento', { p_contratacao: id }),
+    q(por('pcap_versoes').order('numero', { ascending: false })), q(por('v_documentos_contratacao').order('documento')), q(por('parcelas').order('numero')), q(sb.from('pagamentos').select('*,pessoas(nome),rubricas(nome)').eq('contratacao_id', id).order('id')), q(por('decisoes').order('id', { ascending: false }))]);
+  for (const p of passos) { if (p.passo === 3 && p.situacao === 'pendente') p.detalhe = 'Pronto para liberar'; if (p.passo === 11 && !parcelas.length) p.detalhe = 'Parcelas não cadastradas'; }
+  const time = equipe.filter(e => !e.removida_em), ids = [...new Set(time.map(e => e.pessoa_id))];
+  const alvo = ['contratacao_id.eq.' + id]; if (bruto.empresa_id) alvo.push('empresa_id.eq.' + bruto.empresa_id); if (ids.length) alvo.push('pessoa_id.in.(' + ids.join(',') + ')');
+  const enviados = await q(sb.from('documentos').select('*').eq('situacao', 'enviado').or(alvo.join(',')).order('id', { ascending: false }));
+  const parada = c.situacao === 'cancelada', F = fin() && !parada, P = !parada, feitos = passos.filter(p => p.situacao === 'feito').length;
+  if (aberto === null) aberto = c.passo_atual;
+  const depois = async (texto, fid) => { if (fid) memo.tirar(fid); if (fichaId !== id || !location.hash.startsWith('#/ficha/' + id)) return; const y = scrollY, n = await ficha(id); if (location.hash.startsWith('#/ficha/' + id)) { mostrar(...[n].flat()); scrollTo(0, y); if (texto) aviso(texto); } };
+  const k = s => 'f' + id + ':' + s, so = t => h('p', { class: 'mut' }, t);
+  const versao = versoes[0], ult = pcap[0], esperando = ult && (ult.situacao === 'enviada' || ult.situacao === 'validada'), livre = P && versao && !versao.travada;
+
+  const datas = () => P ? h('details', null, h('summary', null, 'Mudar datas ou número de apresentações'), form({ id: k('datas'), principal: false, botao: 'Salvar datas', campos: [{ nome: 'i', rot: 'Primeira data', tipo: 'data', valor: bruto.data_inicio, obrig: false }, { nome: 'f', rot: 'Última data', tipo: 'data', valor: bruto.data_fim, obrig: false }, { nome: 'a', rot: 'Apresentações', tipo: 'numero', valor: bruto.apresentacoes, max: 200 }],
+    enviar: async v => { if (v.i && v.f && v.f < v.i) throw new Error('A última data é antes da primeira.'); await mudou(sb.from('contratacoes').update({ data_inicio: v.i || v.f, data_fim: v.f || v.i, apresentacoes: v.a }).eq('id', id));
+      await depois(v.a !== bruto.apresentacoes ? 'Datas salvas. Confira as quantidades da equipe e do orçamento no passo 2.' : 'Datas salvas.', k('datas')); } })) : '';
+
+  const verEquipe = () => [h('h3', null, 'Equipe'), time.length ? time.map(e => h('div', { class: 'item' }, h('div', null, h('b', null, e.pessoa), h('small', null, [e.funcao, e.rubrica].filter(Boolean).join(' · '), ' · ', Number(e.quantidade).toLocaleString('pt-BR'), ' × ', brl(e.valor_unitario))), h('span', { class: 'valor' }, brl(e.total)),
+    P ? h('div', { class: 'linha' }, h('button', { type: 'button', class: 'peq', onclick: () => janela('Trocar ' + e.pessoa, 'Quem entra recebe o mesmo valor. Você pode mudar depois.', [{ nome: 'nova', rot: 'Quem entra no lugar', tipo: 'pessoa' }, motivo(), { nome: 'fixa', rot: 'Trocar também na equipe fixa da peça', tipo: 'marca' }], 'Trocar', async v => { await rpc('trocar_na_equipe', { p_equipe: e.id, p_nova_pessoa: Number(v.nova), p_motivo: v.motivo, p_definitiva: v.fixa }); await depois('Troca feita.'); }) }, 'Trocar'),
+      h('button', { type: 'button', class: 'peq', onclick: () => janela('Mudar cachê de ' + e.pessoa, 'O valor anterior fica guardado no histórico.', [{ nome: 'valor', rot: 'Novo valor por unidade', tipo: 'dinheiro' }, ...(e.valor_unitario === null ? [] : [motivo()])], 'Salvar valor', async v => { await rpc('definir_valor_equipe', { p_equipe: e.id, p_valor: v.valor, p_motivo: v.motivo || null }); await depois('Valor salvo. Se já montou o orçamento, use “Preencher com a equipe”.'); }) }, 'Cachê'),
+      h('button', { type: 'button', class: 'peq', onclick: () => janela('Tirar ' + e.pessoa + ' da equipe', '', [motivo()], 'Tirar', async v => { await rpc('remover_da_equipe', { p_equipe: e.id, p_motivo: v.motivo }); await depois('Saiu da equipe.'); }) }, 'Tirar')) : '')) : so('Ninguém na equipe ainda.'),
+    P ? h('details', null, h('summary', null, 'Incluir pessoa'), form({ id: k('pessoa'), principal: false, botao: 'Incluir na equipe', campos: [{ nome: 'p', rot: 'Pessoa', tipo: 'pessoa' }, { nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas.filter(r => r.precisa_nome) }, { nome: 'f', rot: 'Função', obrig: false, dica: 'Ex.: atriz' }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: bruto.apresentacoes || 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações ou dias' }, { nome: 'v', rot: 'Valor por unidade', tipo: 'dinheiro' }],
+      enviar: async v => { const [n] = await q(sb.from('equipe_projeto').insert({ projeto_id: c.projeto_id, contratacao_id: id, pessoa_id: Number(v.p), rubrica_id: Number(v.r), funcao: v.f, quantidade: v.q }).select('id')); memo.tirar(k('pessoa')); try { await rpc('definir_valor_equipe', { p_equipe: n.id, p_valor: v.v }); } catch (e) { await depois(); aviso('A pessoa entrou, mas o cachê não foi salvo. Use o botão “Cachê”.', true); return; } await depois('Pessoa incluída.', k('pessoa')); } })) : ''];
+
+  const verOrc = () => {
+    if (!versao) return so('Sem orçamento.');
+    const li = linhas.filter(l => l.versao_id === versao.id), r = resumo.find(x => x.versao_id === versao.id);
+    const campos = l => [{ nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas, valor: l && l.rubrica_id }, { nome: 'p', rot: 'Pessoas', tipo: 'numero', valor: l ? l.pessoas : 1 }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: l ? l.quantidade : 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações, dias ou 1 se for verba' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: l ? String(l.valor_unitario).replace('.', ',') : '' }];
+    const dados = v => ({ rubrica_id: Number(v.r), pessoas: v.p, quantidade: v.q, valor_unitario: v.v });
+    return [h('div', { class: 'linha entre' }, h('h3', null, 'Orçamento para o Sesc' + (versoes.length > 1 ? ', versão ' + versao.numero : '')), versao.travada ? tag('Travado: já foi enviado') : ''),
+      li.map(l => h('div', { class: 'item' }, h('div', null, h('b', null, l.rubrica), h('small', null, plural(Number(l.pessoas).toLocaleString('pt-BR'), 'pessoa', 'pessoas'), ' × ', Number(l.quantidade).toLocaleString('pt-BR'), ' × ', brl(l.valor_unitario))), h('span', { class: 'valor' }, brl(l.total)),
+        livre ? h('div', { class: 'linha' }, h('button', { type: 'button', class: 'peq', onclick: () => janela('Mudar ' + l.rubrica, '', campos(l), 'Salvar', async v => { await mudou(sb.from('orcamento_linhas').update(dados(v)).eq('id', l.id)); await depois('Linha salva.'); }) }, 'Mudar'), acao('Apagar', async () => { await mudou(sb.from('orcamento_linhas').delete().eq('id', l.id)); await depois('Linha apagada.'); })) : '')),
+      r ? h('div', { class: 'totais' }, [['Soma', r.subtotal], ['Produção (' + Number(r.producao_pct).toLocaleString('pt-BR') + '%)', r.producao], [r.imposto_pct === null ? 'Impostos' : 'Impostos (' + Number(r.imposto_pct).toLocaleString('pt-BR') + '%)', r.imposto_pct === null ? null : r.impostos]].map(([a, b]) => h('div', null, h('span', null, a), h('span', { class: 'valor' }, b === null ? (bruto.empresa_id ? 'falta cadastrar' : 'depende do CNPJ') : brl(b)))), h('div', { class: 't' }, h('span', null, r.imposto_pct === null ? 'Total sem impostos' : 'Total'), h('span', { class: 'valor' }, brl(r.total)))) : '',
+      livre ? [h('div', { class: 'linha' }, time.length ? acao('Preencher com a equipe', async () => { await orcamentoDaEquipe(id); await depois('Orçamento atualizado com a equipe.'); }, '') : ''), h('details', null, h('summary', null, 'Incluir linha no orçamento'), form({ id: k('linha'), principal: false, botao: 'Incluir linha', campos: campos(), enviar: async v => { await q(sb.from('orcamento_linhas').insert({ versao_id: versao.id, ordem: Number(v.r), ...dados(v) })); await depois('Linha incluída.', k('linha')); } }))] : '',
+      P && versao.travada && !esperando ? acao('Criar nova versão para mudar', async () => { await rpc('nova_versao_orcamento', { p_versao: versao.id }); await depois('Nova versão criada. A anterior continua guardada.'); }, 'pri') : ''];
+  };
+
+  const verDoc = d => {
+    const t = L.tipos.find(x => x.id === d.tipo_id), dono = d.de_quem === 'pessoa' ? { pessoa_id: d.pessoa_id } : d.de_quem === 'empresa' ? { empresa_id: bruto.empresa_id } : { contratacao_id: id };
+    const env = enviados.find(e => e.tipo_id === d.tipo_id && Object.entries(dono).every(([a, b]) => b && e[a] === b)), podeEmpresa = d.de_quem !== 'empresa' || fin();
+    const validade = { nome: 'ate', rot: 'Vale até', tipo: 'data' };
+    return h('div', { class: 'item' }, h('div', null, h('b', null, d.documento), h('small', null, [d.pessoa, d.valido_ate && 'vale até ' + data(d.valido_ate), !d.confirmada && 'exigência a confirmar com a unidade'].filter(Boolean).join(' · '))), tag(...DOC[d.situacao]), P && podeEmpresa ? h('div', { class: 'linha' },
+      d.situacao === 'conferir' && env ? [h('a', { class: 'bot', href: /^https:\/\//i.test(env.arquivo) ? env.arquivo : null, target: '_blank', rel: 'noopener noreferrer' }, 'Abrir'),
+        h('button', { type: 'button', class: 'peq', onclick: () => janela('Conferir ' + d.documento, 'Você abriu o arquivo e está tudo certo?', t.tem_validade ? [{ ...validade, valor: env.valido_ate }] : [], 'Está certo', async v => { await rpc('conferir_documento', { p_id: env.id, p_aceitar: true, p_valido_ate: v.ate || null }); await depois('Documento conferido.'); }) }, 'Está certo'),
+        h('button', { type: 'button', class: 'peq', onclick: () => janela('Recusar ' + d.documento, '', [motivo('O que está errado')], 'Recusar', async v => { await rpc('conferir_documento', { p_id: env.id, p_aceitar: false, p_motivo: v.motivo }); await depois('Documento recusado.'); }) }, 'Recusar')]
+        : d.situacao !== 'ok' || d.vence_em_breve ? (d.de_quem === 'empresa' && !bruto.empresa_id ? h('small', null, 'Primeiro libere o CNPJ') : h('button', { type: 'button', class: 'peq', onclick: () => janela(d.documento, 'Coloque o arquivo na pasta do Drive e cole aqui o endereço dele.', [{ nome: 'link', rot: 'Endereço do arquivo', tipo: 'link', larga: true, dica: 'https://' }, ...(t.tem_validade ? [validade] : [])], 'Guardar', async v => { await q(sb.from('documentos').insert({ tipo_id: d.tipo_id, ...dono, arquivo: v.link, valido_ate: v.ate || null })); await depois('Guardado. Falta alguém conferir.'); }) }, 'Pôr documento')) : '') : '');
+  };
+  const manual = (p, txt) => { const f = p.situacao === 'feito', pode = P && (p.passo !== 7 || fin()); return [so(txt), p.observacao ? h('p', null, p.observacao) : '', pode && p.situacao !== 'travado' ? f ? h('button', { type: 'button', class: 'peq', onclick: () => janela('Desmarcar ' + p.nome, '', [motivo()], 'Desmarcar', async v => { await rpc('marcar_passo', { p_contratacao: id, p_passo: p.passo, p_feito: false, p_observacao: v.motivo }); await depois('Passo desmarcado.'); }) }, 'Desmarcar') : acao('Marcar como feito', async () => { await rpc('marcar_passo', { p_contratacao: id, p_passo: p.passo, p_feito: true }); await depois('Feito.'); }, 'pri') : ''];
+  };
+  const soFin = p => p.situacao === 'feito' ? '' : so('Quem faz este passo é o administrativo ou o financeiro.');
+  const jaRecebeu = parcelas.some(p => p.recebido_em), semPag = time.filter(e => !pagos.some(g => g.equipe_id === e.id && g.situacao !== 'cancelado')), prontos = semPag.filter(e => Number(e.total) > 0);
+  const CORPO = {
+    1: () => [so('Criada em ' + quando(bruto.criado_em) + '.' + (bruto.repetida_de ? ' Repetida de outra contratação.' : '')), datas()],
+    2: () => [pend.length && !(versao && versao.travada) ? h('div', { class: 'falta' }, h('b', null, 'Para completar'), h('ul', null, pend.map(x => h('li', null, x.pendencia ?? x)))) : '', verEquipe(), verOrc()],
+    3: p => [c.empresa ? h('p', null, 'CNPJ desta contratação: ', h('b', null, c.empresa)) : '', !F ? soFin(p) : p.situacao === 'travado' ? so('Complete o orçamento e os nomes no passo 2. Depois o CNPJ pode ser liberado.') : esperando || c.valor_aprovado !== null ? so('A PCAP já foi enviada com este CNPJ, então ele não muda mais.') : form({ id: k('cnpj'), botao: c.empresa ? 'Trocar CNPJ' : 'Liberar CNPJ', campos: [{ nome: 'e', rot: 'Empresa', tipo: 'lista', opcoes: L.empresas.filter(e => e.cnpj), valor: bruto.empresa_id, larga: true }, { nome: 'm', rot: 'Observação', obrig: false, larga: true }], enviar: async v => { await rpc('liberar_cnpj', { p_contratacao: id, p_empresa: Number(v.e), p_motivo: v.m }); await depois('CNPJ liberado.', k('cnpj')); } })],
+    4: p => [pcap.map(v => h('div', { class: 'item' }, h('div', null, h('b', null, 'Versão ' + v.numero), h('small', null, 'Enviada em ' + quando(v.enviada_em), v.resposta ? ' · ' + v.resposta : '')), h('span', { class: 'valor' }, brl(v.valor_enviado)), tag(...PCAP[v.situacao]))), !F ? soFin(p) : p.situacao === 'travado' ? so('Primeiro libere o CNPJ no passo 3.') : esperando ? so('Esperando a resposta. Registre no passo 5.') : versao && versao.travada ? so(ult && ult.situacao === 'aprovada' ? 'Aprovada. Só crie outra versão, no passo 2, se o Sesc pedir mudança.' : 'Crie uma nova versão do orçamento no passo 2, ajuste e envie de novo.') : [so('Ao registrar, o orçamento desta versão fica travado. Isto não manda nada ao Sesc: o envio continua sendo feito por vocês.'), form({ id: k('pcap'), botao: 'Registrar que a PCAP foi enviada', campos: [{ nome: 'm', rot: 'Motivo do envio', obrig: !!(ult && ult.situacao === 'aprovada'), larga: true }], enviar: async v => { await rpc('enviar_pcap', { p_contratacao: id, p_motivo: v.m }); await depois('Envio registrado.', k('pcap')); } })]],
+    5: p => [c.valor_aprovado !== null ? h('p', null, 'Valor aprovado: ', h('b', null, brl(c.valor_aprovado))) : '', !F ? soFin(p) : !esperando ? (p.situacao === 'feito' ? '' : so('Não há PCAP esperando resposta.')) : form({ id: k('resp'), botao: 'Registrar resposta do Sesc', campos: [{ nome: 's', rot: 'O que o Sesc respondeu', tipo: 'lista', opcoes: [{ id: 'aprovada', nome: 'Aprovou' }, { id: 'validada', nome: 'A unidade validou, falta a central' }, { id: 'devolvida', nome: 'Devolveu para ajuste' }, { id: 'recusada', nome: 'Recusou' }], larga: true }, { nome: 'v', rot: 'Valor aprovado', tipo: 'dinheiro', obrig: false, ajuda: 'Só se for diferente de ' + brl(ult.valor_enviado) }, { nome: 'r', rot: 'Resposta ou observação', tipo: 'texto', obrig: false }],
+      enviar: async v => { await rpc('responder_pcap', { p_contratacao: id, p_situacao: v.s, p_resposta: v.r, p_valor_aprovado: v.s === 'aprovada' ? v.v : null }); await depois('Resposta registrada.', k('resp')); } })],
+    6: () => docs.length ? docs.map(verDoc) : so('Ainda não está cadastrado o que este lugar pede.'),
+    7: p => [manual(p, p.situacao === 'travado' ? 'Só depois que o Sesc aprovar.' : 'Marque quando o contrato estiver assinado pelas duas partes.'), !fin() ? soFin(p) : ''],
+    8: () => [so('Marcado sozinho no dia seguinte à última data, quando o Sesc já aprovou.'), datas()],
+    9: p => manual(p, 'Marque quando a prestação de contas for entregue.'),
+    10: p => { const falta = c.valor_aprovado === null ? null : Number(c.falta_parcelar); return [parcelas.map(x => h('div', { class: 'item' }, h('div', null, h('b', null, 'Parcela ' + x.numero), h('small', null, x.nota_emitida_em ? ['Nota ' + x.nota_numero + ', de ' + data(x.nota_emitida_em)] : [x.nota_a_partir_de ? 'Nota a partir de ' + data(x.nota_a_partir_de) : 'Nota ainda não emitida', x.previsao ? ' · previsão ' + data(x.previsao) : ''])), h('span', { class: 'valor' }, brl(x.valor)), x.nota_emitida_em ? tag('Nota emitida', 'ok') : F ? h('button', { type: 'button', class: 'peq', onclick: () => janela('Nota da parcela ' + x.numero, '', [{ nome: 'n', rot: 'Número da nota' }, { nome: 'd', rot: 'Data', tipo: 'data', valor: hoje(), max: hoje() }, { nome: 'l', rot: 'Endereço do arquivo', tipo: 'link', obrig: false, larga: true }], 'Salvar nota', async v => { await mudou(sb.from('parcelas').update({ nota_numero: v.n, nota_emitida_em: v.d, nota_link: v.l }).eq('id', x.id)); await depois('Nota salva.'); }) }, 'Registrar nota') : tag('Falta a nota', 'alerta'))),
+      !F ? soFin(p) : c.valor_aprovado === null ? so('As parcelas entram depois que o Sesc aprovar o valor.') : falta > 0 ? form({ id: k('parc') + parcelas.length, botao: 'Cadastrar parcela', principal: !parcelas.length, campos: [{ nome: 'v', rot: 'Valor da parcela ' + (parcelas.length + 1), tipo: 'dinheiro', valor: falta.toFixed(2).replace('.', ','), ajuda: 'Falta parcelar ' + brl(falta) }, { nome: 'd', rot: 'Nota só a partir de', tipo: 'data', obrig: false }, { nome: 'p', rot: 'Previsão de receber', tipo: 'data', obrig: false }], enviar: async v => { if (v.v > falta + 0.001) throw new Error('As parcelas passariam do valor aprovado.'); await q(sb.from('parcelas').insert({ contratacao_id: id, numero: Math.max(0, ...parcelas.map(x => x.numero)) + 1, valor: v.v, nota_a_partir_de: v.d, previsao: v.p })); await depois('Parcela cadastrada.', k('parc') + parcelas.length); } }) : falta < 0 ? h('p', { class: 'falta' }, 'As parcelas passam do valor aprovado em ' + brl(-falta) + '.') : '']; },
+    11: p => [parcelas.map(x => h('div', { class: 'item' }, h('div', null, h('b', null, 'Parcela ' + x.numero), h('small', null, x.recebido_em ? 'Recebida em ' + data(x.recebido_em) : x.previsao ? 'Previsão ' + data(x.previsao) : 'Sem previsão')), h('span', { class: 'valor' }, brl(x.valor)), x.recebido_em ? tag('Recebida', 'ok') : !x.nota_emitida_em ? tag('Falta a nota') : F ? h('button', { type: 'button', class: 'pri', onclick: () => janela('Recebeu ' + brl(x.valor) + '?', 'Depois de confirmar, esta parcela não muda mais.', [{ nome: 'd', rot: 'Dia em que caiu', tipo: 'data', valor: hoje(), max: hoje() }], 'Confirmar recebimento', async v => { await mudou(sb.from('parcelas').update({ recebido_em: v.d }).eq('id', x.id)); await depois('Recebimento registrado.'); }) }, 'Recebido') : tag('A receber', 'alerta'))), !parcelas.length ? so('Cadastre as parcelas no passo 10.') : !F ? soFin(p) : ''],
+    12: p => [!jaRecebeu && P ? so('O pagamento da equipe abre depois que o dinheiro entrar. Para pagar antes, é preciso registrar uma exceção com motivo.') : '', pagos.map(g => h('div', { class: 'item' }, h('div', null, h('b', null, g.pessoas.nome), h('small', null, g.rubricas.nome, g.nota_numero ? ' · nota ' + g.nota_numero : '', g.pago_em ? ' · pago em ' + data(g.pago_em) : '', g.excecao_id ? ' · exceção autorizada' : '')), h('span', { class: 'valor' }, brl(g.valor)), tag(...PAG[g.situacao]),
+      F && g.situacao !== 'pago' && g.situacao !== 'cancelado' ? h('div', { class: 'linha' }, g.situacao === 'a_pedir_nota' ? acao('Pedi a nota', async () => { await mudou(sb.from('pagamentos').update({ situacao: 'nota_pedida', nota_pedida_em: hoje() }).eq('id', g.id)); await depois('Anotado.'); }) : '',
+        g.situacao !== 'nota_recebida' ? h('button', { type: 'button', class: 'peq', onclick: () => janela('Nota de ' + g.pessoas.nome, '', [{ nome: 'n', rot: 'Número da nota' }, { nome: 'l', rot: 'Endereço do arquivo', tipo: 'link', obrig: false, larga: true }], 'Salvar', async v => { await mudou(sb.from('pagamentos').update({ situacao: 'nota_recebida', nota_numero: v.n, nota_link: v.l, nota_recebida_em: hoje() }).eq('id', g.id)); await depois('Nota guardada.'); }) }, 'A nota chegou') : '',
+        g.situacao === 'nota_recebida' && (jaRecebeu || g.excecao_id) ? h('button', { type: 'button', class: 'pri', onclick: () => janela('Pagou ' + brl(g.valor) + ' para ' + g.pessoas.nome + '?', 'Depois de confirmar, este pagamento não muda mais.', [{ nome: 'd', rot: 'Dia do pagamento', tipo: 'data', valor: hoje(), max: hoje() }], 'Confirmar pagamento', async v => { await mudou(sb.from('pagamentos').update({ situacao: 'pago', pago_em: v.d }).eq('id', g.id)); await depois('Pagamento registrado.'); }) }, 'Pago') : '',
+        !jaRecebeu && !g.excecao_id ? h('button', { type: 'button', class: 'peq', onclick: () => janela('Pagar antes de o dinheiro entrar', 'Fica registrado quem autorizou e por quê.', [motivo()], 'Autorizar exceção', async v => { await rpc('autorizar_pagar_antes', { p_pagamento: g.id, p_motivo: v.motivo }); await depois('Exceção autorizada.'); }) }, 'Pagar antes') : '') : '')),
+      !F ? soFin(p) : prontos.length ? acao('Criar pagamentos da equipe (' + prontos.length + ')', async () => { await q(sb.from('pagamentos').insert(prontos.map(e => ({ projeto_id: c.projeto_id, contratacao_id: id, equipe_id: e.id, pessoa_id: e.pessoa_id, rubrica_id: e.rubrica_id, valor: e.total })))); await depois('Pagamentos criados com os valores da equipe.'); }, pagos.length ? '' : 'pri') : '', semPag.length > prontos.length ? h('p', { class: 'falta' }, 'Sem cachê definido: ' + semPag.filter(e => !(Number(e.total) > 0)).map(e => e.pessoa).join(', ') + '. Defina no passo 2.') : '']
+  };
+  const T = { feito: ['Feito', 'ok'], travado: ['Ainda não', ''], pendente: ['Falta', 'alerta'] };
+  const cartaoPasso = p => {
+    const ab = aberto === p.passo, b = h('button', { type: 'button', 'aria-expanded': String(ab), onclick: () => { aberto = ab ? 0 : p.passo; ul.replaceChildren(...passos.map(cartaoPasso)); const x = ul.querySelectorAll('.passo > button')[p.passo - 1]; x.focus({ preventScroll: true }); if (!ab && x.getBoundingClientRect().top < 0) x.scrollIntoView(); } },
+      h('span', { class: 'n' }, p.situacao === 'feito' ? '✓' : p.passo), h('span', null, h('b', null, p.nome), p.detalhe ? h('small', null, p.detalhe) : '', p.situacao !== 'feito' ? h('small', null, 'Com ' + (p.com_quem || p.area) + (p.ate_quando ? ', até ' + data(p.ate_quando) : '')) : ''), p.atrasado && !parada ? tag('Atrasado', 'ruim') : tag(...T[p.situacao]));
+    return h('li', { class: 'passo ' + p.situacao + (p.passo === c.passo_atual && !parada ? ' agoraP' : '') }, b, ab ? h('div', { class: 'corpo' }, CORPO[p.passo](p), P && p.situacao !== 'feito' ? h('details', null, h('summary', null, 'Com quem está e até quando'), form({ id: k('quem' + p.passo), principal: false, botao: 'Salvar', campos: [{ nome: 'u', rot: 'Com quem', tipo: 'lista', opcoes: L.usuarios, valor: p.responsavel_id, obrig: false, vazio: p.area }, { nome: 'd', rot: 'Até quando', tipo: 'data', valor: p.ate_quando, obrig: false }], enviar: async v => { await mudou(sb.from('contratacao_passos').update({ responsavel_id: v.u, prazo: v.d }).eq('contratacao_id', id).eq('passo', p.passo)); await depois('Salvo.', k('quem' + p.passo)); } })) : '') : '');
+  };
+  const ul = h('ol', { class: 'passos' }); ul.append(...passos.map(cartaoPasso));
+  const ns = 'http://www.w3.org/2000/svg', svg = document.createElementNS(ns, 'svg'), ret = document.createElementNS(ns, 'rect'); svg.setAttribute('aria-hidden', 'true'); ret.setAttribute('width', feitos / 12 * 100 + '%'); ret.setAttribute('height', '100%'); ret.setAttribute('fill', '#19a04b'); svg.append(ret);
+  const NOME = { cnpj: 'CNPJ', pcap: 'PCAP', contratacao: 'Contratação', pagar_antes_de_receber: 'Pagar antes de receber', despesa: 'Despesa', pedido: 'Pedido' };
+  return [h('section', { class: 'bloco' }, h('a', { href: '#/' }, '← Contratações'), h('div', { class: 'linha entre' }, h('h1', null, c.espetaculo), tag(...SIT[c.situacao])), h('p', null, c.local, c.cidade ? ' (' + c.cidade + ')' : '', ' · ', periodo(c), c.apresentacoes ? ' · ' + plural(c.apresentacoes, 'apresentação', 'apresentações') : ''), parada ? h('p', { class: 'erro' }, 'Cancelada: ' + bruto.motivo_cancelamento) : '',
+      h('div', { class: 'barra' }, svg), h('p', { class: 'mut' }, feitos + ' de 12 passos feitos'), h('div', { class: 'numeros' }, [['Enviado ao Sesc', c.valor_enviado], ['Aprovado', c.valor_aprovado], ['Recebido', c.recebido]].map(([a, b]) => h('div', null, a, h('b', null, brl(b)))))),
+    ul, h('section', { class: 'bloco' }, h('details', null, h('summary', null, 'O que já foi decidido (' + decisoes.length + ')'), decisoes.length ? decisoes.map(d => h('div', { class: 'item' }, h('div', null, h('b', null, (NOME[d.assunto] || d.assunto) + ': ' + d.resultado), h('small', null, quando(d.decidido_em), ' · ', (L.usuarios.find(u => u.id === d.decidido_por) || {}).nome || 'outra pessoa', d.motivo ? ' · ' + d.motivo : '')), d.valor !== null ? h('span', { class: 'valor' }, brl(d.valor)) : '')) : so('Nada ainda.')),
+      P && c.situacao !== 'encerrada' ? h('button', { type: 'button', class: 'txt', onclick: () => janela('Cancelar esta contratação', 'Ela sai da lista em andamento e não pode ser reaberta. Nada é apagado.', [motivo()], 'Cancelar contratação', async v => { await rpc('cancelar_contratacao', { p_id: id, p_motivo: v.motivo }); await depois('Contratação cancelada.'); }) }, 'Cancelar esta contratação') : '')];
+}
+
+if (CFG.teste) $('faixa').textContent = 'Versão de teste · só dados inventados';
+addEventListener('hashchange', () => { if (EU && location.hash.startsWith('#/')) rota(); });
+// Se sair em outra aba, esta também sai
+sb.auth.onAuthStateChange(ev => { if (ev === 'SIGNED_OUT' && EU) setTimeout(() => { EU = null; LISTAS = null; entrada('Sua entrada terminou. Entre de novo.'); }, 0); });
+iniciar();
+})();
