@@ -441,18 +441,15 @@ const PAG = { a_pedir_nota: ['Pedir a nota', ''], nota_pedida: ['Nota pedida', '
 let aberto = null, fichaId = null;
 async function ficha(id) {
   if (fichaId !== id) { fichaId = id; aberto = null; }
-  const L = await listas(), por = t => sb.from(t).select('*').eq('contratacao_id', id);
-  const [[c], [bruto]] = await Promise.all([q(sb.from('v_contratacoes').select('*').eq('id', id)), q(sb.from('contratacoes').select('*').eq('id', id))]);
+  const [L, D] = await Promise.all([listas(), rpc('ficha_dados', { p_contratacao: id })]);          // tudo da página em uma busca só
+  const { c, bruto, passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes, gs, acordos, conta, cacheEq, divisao, agenda, ajustes, adiant, acertos, fec, movs, faltas, X } = D;
   if (!c) return h('section', { class: 'bloco' }, h('h1', null, 'Contratação não encontrada'), h('p', null, 'Ela não existe ou não está com você.'), h('a', { class: 'bot', href: '#/' }, 'Voltar para a lista'));
-  const [passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes, gs, acordos, conta, cacheEq, [divisao], agenda, ajustes, adiant, acertos, [fec], movs, faltas, X] = await Promise.all([q(por('v_ficha_contratacao').order('ordem')), q(por('v_equipe').order('id')),
-    q(por('orcamento_versoes').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_resumo').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_linhas').eq('tipo', 'enviado').order('ordem').order('id')), rpc('pendencias_orcamento', { p_contratacao: id }),
-    q(por('pcap_versoes').order('numero', { ascending: false })), q(por('v_documentos_contratacao').order('documento')), q(por('parcelas').order('numero')), q(sb.from('pagamentos').select('*,pessoas(nome),rubricas(nome)').eq('contratacao_id', id).order('id')), q(por('decisoes').order('id', { ascending: false })), q(por('v_gastos_contratacao')), q(por('v_acordos').order('pessoa')), q(por('v_conta_parcelas').order('numero')), q(por('v_cache_equipe')), q(sb.from('divisoes_cache').select('*,divisao_itens(*)').eq('contratacao_id', id).order('numero', { ascending: false }).limit(1)), q(por('v_agenda').order('dia').order('inicio', { nullsFirst: false }).order('id')), q(por('v_documentos_ajustes').order('documento')),
-    q(por('v_pedidos_verba').eq('tipo', 'adiantamento').order('id')), q(por('v_acertos').order('pessoa')), q(por('v_fechamento')), q(por('v_movimentos_financeiro').order('dia').order('ordem')), q(por('v_pendencias_financeiro').order('ordem')), rpc('ficha_extras', { p_contratacao: id })]);
   for (const p of passos) { if (p.passo === 3 && p.situacao === 'pendente') p.detalhe = 'Pronto para liberar'; if (p.passo === 11 && !parcelas.length) p.detalhe = 'Parcelas não cadastradas'; }
   const time = equipe.filter(e => !e.removida_em), ids = [...new Set(time.map(e => e.pessoa_id))];
   const alvo = ['contratacao_id.eq.' + id]; if (bruto.empresa_id) alvo.push('empresa_id.eq.' + bruto.empresa_id); if (ids.length) alvo.push('pessoa_id.in.(' + ids.join(',') + ')');
-  const enviados = await q(sb.from('documentos').select('*').eq('situacao', 'enviado').or(alvo.join(',')).order('id', { ascending: false }));
-  const assoc = new Map((ids.length ? await q(sb.from('v_associados').select('pessoa_id,situacao').in('pessoa_id', ids)) : []).map(a => [a.pessoa_id, a.situacao])), emp = bruto.empresa_id ? (await q(sb.from('empresas_pagadoras').select('*').eq('id', bruto.empresa_id)))[0] : null;
+  const [enviados, associados, [emp = null]] = await Promise.all([q(sb.from('documentos').select('*').eq('situacao', 'enviado').or(alvo.join(',')).order('id', { ascending: false })),
+    ids.length ? q(sb.from('v_associados').select('pessoa_id,situacao').in('pessoa_id', ids)) : [], bruto.empresa_id ? q(sb.from('empresas_pagadoras').select('*').eq('id', bruto.empresa_id)) : []]);
+  const assoc = new Map(associados.map(a => [a.pessoa_id, a.situacao]));
   X.local = c.local;
   const pronta = X.finalizacoes.some(x => !x.reaberta_em), parada = c.situacao === 'cancelada' || pronta, F = fin() && !parada, P = !parada, feitos = passos.filter(p => p.situacao === 'feito').length;
   if (aberto === null) aberto = c.passo_atual;

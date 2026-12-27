@@ -12,7 +12,7 @@ window.criarTrabalho = ({ h, sb, q, rpc, brl, data, quando, hoje, plural, soma, 
   const vendo = (els, regra) => { for (const [k, v] of Object.entries(regra)) els[k].closest('.campo').classList.toggle('oculto', !v); };
   const periodoDe = (a, b) => a === b ? data(a) : data(a) + ' a ' + data(b);
   const trocar = (onde, ...n) => onde.replaceChildren(...n.flat(9).filter(x => x !== '' && x !== null && x !== undefined));
-  let docs; const documentos = async () => { if (!window.documentoEmPdf) await (docs = docs || new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'ficha/documentos.js?v=17'; s.onload = ok; s.onerror = () => { docs = null; no(new Error('Não consegui preparar o PDF. Confira a internet e tente de novo.')); }; document.head.append(s); })); };
+  let docs; const documentos = async () => { if (!window.documentoEmPdf) await (docs = docs || new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'ficha/documentos.js?v=18'; s.onload = ok; s.onerror = () => { docs = null; no(new Error('Não consegui preparar o PDF. Confira a internet e tente de novo.')); }; document.head.append(s); })); };
   const recibosPdf = async (rs, nome) => { await documentos(); baixar(await window.recibosEmPdf(rs), nome); };
 
   // ---------- links para a equipe ----------
@@ -213,7 +213,8 @@ window.criarTrabalho = ({ h, sb, q, rpc, brl, data, quando, hoje, plural, soma, 
     return S;
   }
   async function auditoria(id, numero) {
-    let r, sel, m = null; if (numero) { [sel] = await q(sb.from('finalizacoes').select('*').eq('contratacao_id', id).eq('numero', numero)); if (!sel) throw new Error('Relatório não encontrado.'); r = sel.relatorio; m = sel; } else r = await rpc('montar_relatorio', { p_contratacao: id });
+    let r, sel, m = null; if (!numero) { const [f] = await q(sb.from('finalizacoes').select('numero').eq('contratacao_id', id).is('reaberta_em', null)); if (f) numero = f.numero; }
+    if (numero) { [sel] = await q(sb.from('finalizacoes').select('*').eq('contratacao_id', id).eq('numero', numero)); if (!sel) throw new Error('Relatório não encontrado.'); r = sel.relatorio; m = sel; } else r = await rpc('montar_relatorio', { p_contratacao: id });
     const t = r.trabalho, titulo = t.peca + ' · ' + t.local, S = secoes(r), pe = m ? 'Relatório ' + m.numero + ', guardado em ' + quando(m.finalizada_em) + '. Código de conferência: ' + m.conferencia : 'Rascunho de ' + quando(new Date().toISOString()) + '. O trabalho não está finalizado e este relatório não fica guardado.';
     const pdf = async () => { await documentos(); baixar(await window.documentoEmPdf({ titulo: 'Relatório de auditoria', sub: titulo + ' · ' + periodoDe(t.inicio, t.fim), secoes: S, pe }), 'auditoria-' + arquivo(titulo) + (m ? '-' + m.numero : '-rascunho') + '.pdf'); };
     return [h('section', { class: 'bloco' }, h('a', { href: '#/ficha/' + id }, '← Ficha da contratação'), h('h1', null, 'Relatório de auditoria'), h('p', null, titulo, ' · ', periodoDe(t.inicio, t.fim)), m ? h('p', { class: 'nota' }, 'Guardado e protegido: ninguém consegue mudar nem apagar.' + (m.reaberta_em ? ' Depois dele, o trabalho foi reaberto.' : '')) : h('p', { class: 'falta' }, 'Rascunho: mostra o trabalho até aqui. O relatório definitivo sai quando finalizar.'), acao('Baixar em PDF', pdf, 'pri'), h('p', { class: 'mut abre conf' }, pe)),
