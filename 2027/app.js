@@ -170,7 +170,7 @@ function topo() {
   const r = location.hash;
   $('topo').replaceChildren(...(EU ? [h('a', { class: 'logo', href: '#/' }, 'corpo rastreado'), h('nav', null,
     h('a', { href: '#/', class: r === '#/' || r === '' ? 'at' : '' }, 'Contratações'), h('a', { href: '#/nova', class: r.startsWith('#/nova') ? 'at' : '' }, 'Nova contratação'),
-    fin() ? h('a', { href: '#/conferir', class: r === '#/conferir' ? 'at' : '' }, 'Conferir gastos') : '', h('span', { class: 'mut' }, EU.nome), h('button', { class: 'peq', type: 'button', onclick: sair }, 'Sair'))] : []));
+    fin() ? h('a', { href: '#/conferir', class: r === '#/conferir' ? 'at' : '' }, 'Conferir gastos') : '', fin() ? h('a', { href: '#/cartao', class: r === '#/cartao' ? 'at' : '' }, 'Cartão da Corpo') : '', h('span', { class: 'mut' }, EU.nome), h('button', { class: 'peq', type: 'button', onclick: sair }, 'Sair'))] : []));
 }
 async function sair() { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('cr:')) sessionStorage.removeItem(k); } catch { } EU = null; LISTAS = null; await sb.auth.signOut({ scope: 'local' }); history.replaceState(null, '', location.pathname); entrada(); }
 function erroEntrada(e) {
@@ -221,7 +221,7 @@ async function rota() {
   mostrar(h('p', { class: 'bloco' }, 'Carregando…'));
   try {
     const m = r.match(/^#\/ficha\/(\d+)/), g = r.match(/^#\/gastos\/(\d+)(?:\/(novo|previsto|mudar)(?:\/(\d+))?)?$/);
-    const n = g ? await (g[2] === 'previsto' ? previstoForm(Number(g[1])) : g[2] ? gastoForm(Number(g[1]), g[2] === 'mudar' ? Number(g[3]) : 0) : gastos(Number(g[1]))) : r === '#/conferir' ? await conferir() : m ? await ficha(Number(m[1])) : r.startsWith('#/nova') ? await nova() : await lista();
+    const n = g ? await (g[2] === 'previsto' ? previstoForm(Number(g[1])) : g[2] ? gastoForm(Number(g[1]), g[2] === 'mudar' ? Number(g[3]) : 0) : gastos(Number(g[1]))) : r === '#/conferir' ? await conferir() : r === '#/cartao' ? await cartao() : m ? await ficha(Number(m[1])) : r.startsWith('#/nova') ? await nova() : await lista();
     if (eu === vez) mostrar(...[n].flat());
   } catch (e) { if (eu === vez) mostrar(h('section', { class: 'bloco' }, h('p', { class: 'erro' }, e.message), acao('Tentar de novo', rota, 'pri'))); }
 }
@@ -452,7 +452,7 @@ async function verComprovante(d) {
 // Um gasto, com os botões que valem para quem está olhando
 function linhaGasto(d, { onde, P = true, L } = {}) {
   const F = fin(), porque = d.situacao === 'recusada' || d.situacao === 'corrigida' ? d.motivo_decisao : '';
-  return h('div', { class: 'item' }, h('div', null, h('b', null, d.fornecedor), h('small', null, [onde && d.espetaculo + ', ' + d.local, data(d.data_despesa), d.rubrica, nomeDe(FORMA, d.forma_pagamento), nomeDe(COMPROVANTE, d.tipo_documento) + (d.numero_documento ? ' ' + d.numero_documento : ''), docBonito(d.fornecedor_documento), 'lançado por ' + (d.quem_lancou || 'outra pessoa')].filter(Boolean).join(' · ')),
+  return h('div', { class: 'item' }, h('div', null, h('b', null, d.fornecedor), h('small', null, [onde && d.espetaculo + ', ' + d.local, data(d.data_despesa), d.rubrica, d.cartao ? 'Cartão da Corpo (' + d.cartao + ')' : nomeDe(FORMA, d.forma_pagamento), nomeDe(COMPROVANTE, d.tipo_documento) + (d.numero_documento ? ' ' + d.numero_documento : ''), docBonito(d.fornecedor_documento), 'lançado por ' + (d.quem_lancou || 'outra pessoa')].filter(Boolean).join(' · ')),
     d.observacao ? h('small', null, 'Observação: ' + d.observacao) : '', porque ? h('small', null, 'Motivo: ' + porque) : '', !d.foto_caminho && !d.link_comprovante ? h('small', null, h('b', null, 'Sem foto do comprovante')) : ''),
     h('span', { class: 'valor' }, brl(d.valor)), tag(...GAS[d.situacao]), h('div', { class: 'linha' },
       d.foto_caminho ? acao('Ver comprovante', () => verComprovante(d)) : '',
@@ -515,6 +515,7 @@ async function gastoForm(id, qual) {
   const [d] = qual ? await q(sb.from('v_despesas').select('*').eq('id', qual).eq('contratacao_id', id)) : [];
   if (c.situacao === 'cancelada') throw new Error('Esta contratação foi cancelada. Não entra gasto novo.');
   if (qual && (!d || d.situacao !== 'lancada')) throw new Error('Este gasto já foi conferido e não pode ser mudado aqui.');
+  const cartoes = (await q(sb.from('cartoes_corpo').select('*').order('id'))).filter(k => k.ativo || (d && d.cartao_id === k.id));
   const adi = (await q(sb.from('v_pedidos_verba').select('id,favorecido,saldo_a_devolver,situacao').eq('contratacao_id', id).eq('tipo', 'adiantamento'))).filter(a => a.situacao === 'aprovado' || a.situacao === 'pago' || (d && a.id === d.pedido_id));
   const F = 'g' + id + ':gasto' + (qual || ''), chave = memo.ler(F + ':chave') || crypto.randomUUID(); memo.por(F + ':chave', chave);
   let foto = memo.ler(F + ':foto') || (d && d.foto_caminho ? { caminho: d.foto_caminho, hash: d.foto_hash } : null), ocupado = false, vezF = 0;
@@ -522,7 +523,7 @@ async function gastoForm(id, qual) {
   const dizer = (t, cls = 'mut') => { estado.className = cls; estado.textContent = t; };
   const pintar = () => { botaoFoto.textContent = foto ? 'Trocar a foto' : 'Tirar foto ou escolher arquivo'; };
   pintar(); if (foto) dizer('A foto do comprovante já está guardada.', 'nota'); else dizer(CFG.leitura ? 'Comece pela foto: o sistema tenta preencher o resto para você conferir.' : 'Comece pela foto da nota, do cupom ou do recibo.');
-  const por = (nome, v) => { const el = f.els[nome]; if (v === undefined || v === null || v === '' || el.value) return false; el.value = v; el.dispatchEvent(new Event('input')); return true; };
+  const por = (nome, v) => { const el = f.els[nome]; if (!v || el.value) return false; el.value = v; el.dispatchEvent(new Event('input')); return true; };
   entradaFoto.addEventListener('change', async () => {
     const arq = entradaFoto.files[0]; entradaFoto.value = ''; if (!arq) return; const eu = ++vezF; ocupado = true; dizer('Guardando a foto…');
     try {
@@ -534,19 +535,23 @@ async function gastoForm(id, qual) {
       try {
         const r = lerNota(await textoDaFoto(p), L.empresas.map(e => e.cnpj || ''), hoje()); if (eu !== vezF) return;
         if (r.documento) { const [x] = await q(sb.from('fornecedores').select('nome').eq('documento', r.documento)); if (x) r.fornecedor = x.nome; }
-        const pos = [['valor', r.valor && comCentavos(r.valor)], ['data', r.data], ['forn', r.fornecedor], ['doc', docBonito(r.documento)], ['tipo', r.tipo], ['num', r.numero], ['serie', r.serie]].filter(([n, v]) => por(n, v)).length;
+        // Loja já conhecida repete o tipo de gasto da última vez; os 4 últimos números dizem se foi o cartão da Corpo
+        if (r.documento) { const [x] = await q(sb.from('v_despesas').select('rubrica_id').eq('fornecedor_documento', r.documento).in('situacao', ['lancada', 'aprovada']).order('id', { ascending: false }).limit(1)); if (x) r.rubrica = x.rubrica_id; }
+        const k = cartoes.find(c => c.ativo && (r.finais || []).includes(c.final)); delete r.finais; if (eu !== vezF) return;
+        const pos = [['rub', r.rubrica && tiposDeGasto(L).some(t => t.id === r.rubrica) && r.rubrica], ['forma', k && 'cartao_corpo'], ['cartao', k && (!f.els.forma.value || f.els.forma.value === 'cartao_corpo') && k.id], ['valor', r.valor && comCentavos(r.valor)], ['data', r.data], ['forn', r.fornecedor], ['doc', docBonito(r.documento)], ['tipo', r.tipo], ['num', r.numero], ['serie', r.serie]].filter(([n, v]) => por(n, v)).length;
         const difere = [r.valor && dinheiro(f.els.valor.value) !== r.valor && 'valor ' + brl(r.valor), r.data && f.els.data.value !== r.data && 'data ' + data(r.data)].filter(Boolean);
         if (!Object.keys(r).length) dizer('Não consegui ler esta foto. Preencha à mão.', 'falta');
         else if (difere.length) dizer('Li a nota, e ela parece ter outra coisa: ' + difere.join(' e ') + '. Confira antes de salvar.', 'falta');
-        else dizer('Li a nota' + (pos ? ' e preenchi o que consegui' : ' e ela combina com o que você preencheu') + '. Confira tudo antes de salvar.', 'nota');
+        else dizer('Li a nota' + (pos ? ' e preenchi o que consegui' : ' e ela combina com o que você preencheu') + '. ' + (k && f.els.forma.value === 'cartao_corpo' ? 'Foi no cartão da Corpo (' + k.apelido + '). ' : '') + 'Confira tudo antes de salvar.', 'nota');
       } catch (e) { if (eu === vezF) dizer('A foto está guardada, mas não consegui ler. Preencha à mão.', 'falta'); }
     } catch (e) { if (eu === vezF) { ocupado = false; dizer(e.message, 'erro'); } }
   });
-  const mostra = els => { const a = els.forma.value === 'adiantamento'; els.pedido.closest('.campo').classList.toggle('oculto', !a); if (a && adi.length === 1 && !els.pedido.value) els.pedido.value = adi[0].id; };
+  const mostra = els => { const a = els.forma.value === 'adiantamento'; els.cartao.closest('.campo').classList.toggle('oculto', els.forma.value !== 'cartao_corpo' || cartoes.length < 2); els.pedido.closest('.campo').classList.toggle('oculto', !a); if (a && adi.length === 1 && !els.pedido.value) els.pedido.value = adi[0].id; };
   const f = form({ id: F, botao: qual ? 'Salvar mudança' : 'Salvar gasto', campos: [
     { nome: 'valor', rot: 'Valor', tipo: 'dinheiro', valor: d ? comCentavos(d.valor) : '' }, { nome: 'data', rot: 'Data da compra', tipo: 'data', valor: d && d.data_despesa, max: hoje() },
     { nome: 'rub', rot: 'Tipo de gasto', tipo: 'lista', opcoes: tiposDeGasto(L), valor: d && d.rubrica_id }, { nome: 'forma', rot: 'Como foi pago', tipo: 'lista', opcoes: FORMA.filter(x => x.id !== 'adiantamento' || adi.length), valor: d && d.forma_pagamento },
     { nome: 'pedido', rot: 'De qual adiantamento', tipo: 'lista', obrig: false, larga: true, opcoes: adi.map(a => ({ id: a.id, nome: a.favorecido + ', falta comprovar ' + brl(a.saldo_a_devolver) })), valor: d && d.pedido_id },
+    { nome: 'cartao', rot: 'Qual cartão da Corpo', tipo: 'lista', obrig: false, larga: true, opcoes: cartoes.map(k => ({ id: k.id, nome: k.apelido + ', final ' + k.final })), valor: d && d.cartao_id },
     { nome: 'forn', rot: 'Loja ou fornecedor', valor: d && d.fornecedor, larga: true }, { nome: 'doc', rot: 'CNPJ ou CPF da loja', obrig: false, valor: d && d.fornecedor_documento },
     { nome: 'tipo', rot: 'Comprovante', tipo: 'lista', opcoes: COMPROVANTE, valor: d && d.tipo_documento }, { nome: 'num', rot: 'Número da nota', obrig: false, valor: d && d.numero_documento }, { nome: 'serie', rot: 'Série', obrig: false, valor: d && d.serie_documento },
     { nome: 'obs', rot: 'Observação', tipo: 'texto', obrig: false, valor: d && d.observacao, ajuda: 'Obrigatória se faltar a foto, se não houver nota ou se alguém pagou do próprio bolso.' }],
@@ -554,7 +559,8 @@ async function gastoForm(id, qual) {
     enviar: async v => {
       if (ocupado) throw new Error('A foto ainda está sendo guardada. Espere um instante.');
       if (v.forma === 'adiantamento' && !v.pedido) throw new Error('Escolha de qual adiantamento saiu o dinheiro.');
-      const a = { p_contratacao: id, p_rubrica: Number(v.rub), p_data: v.data, p_valor: v.valor, p_forma: v.forma, p_tipo: v.tipo, p_fornecedor: v.forn, p_documento: v.doc, p_numero: v.num, p_serie: v.serie, p_pedido: v.forma === 'adiantamento' ? Number(v.pedido) : null, p_observacao: v.obs, p_foto: foto && foto.caminho, p_hash: foto && foto.hash, p_chave: chave, p_id: qual || null, p_confirmado: [] };
+      if (v.forma === 'cartao_corpo' && !v.cartao && cartoes.filter(k => k.ativo).length > 1) throw new Error('Escolha qual cartão da Corpo foi usado.');
+      const a = { p_cartao: v.forma === 'cartao_corpo' && v.cartao ? Number(v.cartao) : null, p_contratacao: id, p_rubrica: Number(v.rub), p_data: v.data, p_valor: v.valor, p_forma: v.forma, p_tipo: v.tipo, p_fornecedor: v.forn, p_documento: v.doc, p_numero: v.num, p_serie: v.serie, p_pedido: v.forma === 'adiantamento' ? Number(v.pedido) : null, p_observacao: v.obs, p_foto: foto && foto.caminho, p_hash: foto && foto.hash, p_chave: chave, p_id: qual || null, p_confirmado: [] };
       let r = await rpc('salvar_despesa', a);
       while (r.confirmar) { if (!await perguntar('Confira antes', r.texto, 'Sim, é outro')) throw new Error('Nada foi salvo. ' + (r.confirmar === 'fornecedor' ? 'Escolha a loja que já existe.' : 'Este gasto já estava lançado.')); a.p_confirmado.push(r.confirmar); r = await rpc('salvar_despesa', a); }
       memo.tirar(F); memo.tirar(F + ':foto'); memo.tirar(F + ':chave'); aviso(qual ? 'Mudança salva.' : 'Gasto salvo. O financeiro vai conferir.'); location.hash = '#/gastos/' + id;
@@ -587,6 +593,46 @@ async function conferir() {
   const L = await listas(), [ds, ad] = await Promise.all([q(sb.from('v_despesas').select('*').eq('situacao', 'lancada').order('id')), q(sb.from('v_pedidos_verba').select('id,contratacao_id,favorecido,valor_total,situacao').eq('tipo', 'adiantamento').in('situacao', ['solicitado', 'aprovado']).order('id'))]);
   return [h('section', { class: 'bloco' }, h('h1', null, 'Conferir gastos'), ds.length ? [h('p', { class: 'mut' }, plural(ds.length, 'gasto espera', 'gastos esperam') + ' a sua conferência. Abra o comprovante e compare o valor, a data e a loja.'), ds.map(d => linhaGasto(d, { onde: true, L }))] : h('p', { class: 'mut' }, 'Nada para conferir agora.')),
     ad.length ? h('section', { class: 'bloco' }, h('h2', null, 'Adiantamentos'), ad.map(a => h('div', { class: 'item' }, h('div', null, h('b', null, a.favorecido), h('small', null, a.situacao === 'solicitado' ? 'Falta aprovar' : 'Aprovado, falta pagar')), h('span', { class: 'valor' }, brl(a.valor_total)), a.contratacao_id ? h('a', { class: 'bot peq', href: '#/gastos/' + a.contratacao_id }, 'Abrir') : ''))) : ''];
+}
+
+// ---------- cartão da Corpo: a lista de cada fatura se monta sozinha com os gastos lançados ----------
+const isoDe = (a, m, dia) => { const u = new Date(Date.UTC(a, m, 0)).getUTCDate(), d = new Date(Date.UTC(a, m - 1, Math.min(dia, u))); return d.toISOString().slice(0, 10); };
+function fatura(dia, mes) {
+  const [a, m] = mes.split('-').map(Number), fim = isoDe(a, m, dia), i = new Date(isoDe(m === 1 ? a - 1 : a, m === 1 ? 12 : m - 1, dia) + 'T12:00:00Z'); i.setUTCDate(i.getUTCDate() + 1);
+  return { ini: i.toISOString().slice(0, 10), fim };
+}
+const andaMes = (mes, n) => { const [a, m] = mes.split('-').map(Number); return new Date(Date.UTC(a, m - 1 + n, 1)).toISOString().slice(0, 7); };
+const CAMPOS_CARTAO = k => [{ nome: 'n', rot: 'Nome para reconhecer', valor: k && k.apelido, dica: 'Exemplo: Cartão da produção' }, { nome: 'f', rot: '4 últimos números do cartão', valor: k && k.final, dica: '1234', ajuda: 'Só os 4 últimos. Nunca escreva o número inteiro.' }, { nome: 'd', rot: 'Dia em que a fatura fecha', tipo: 'numero', max: 31, valor: k && k.dia_fecha }];
+const dadosCartao = v => { if (!/^\d{4}$/.test(v.f)) throw new Error('Escreva só os 4 últimos números do cartão.'); return { apelido: v.n, final: v.f, dia_fecha: v.d }; };
+function baixarPlanilha(nome, linhas) {
+  const cel = v => { let t = String(v ?? ''); if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; return '"' + t.replace(/"/g, '""') + '"'; };
+  const url = URL.createObjectURL(new Blob(['\ufeff' + linhas.map(l => l.map(cel).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' })), a = h('a', { href: url, download: nome });
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+async function cartao() {
+  if (!fin()) return h('section', { class: 'bloco' }, h('h1', null, 'Cartão da Corpo'), h('p', null, 'Quem acompanha o cartão é o financeiro.'));
+  const ks = await q(sb.from('cartoes_corpo').select('*').eq('ativo', true).order('id'));
+  const novoK = () => form({ id: 'cartao:novo', principal: !ks.length, botao: 'Cadastrar cartão', campos: CAMPOS_CARTAO(), enviar: async v => { await mudou(sb.from('cartoes_corpo').insert(dadosCartao(v))); pronto('cartao:novo'); await refaz('Cartão cadastrado.'); } });
+  if (!ks.length) return h('section', { class: 'bloco' }, h('h1', null, 'Cartão da Corpo'), h('p', null, 'Cadastre o cartão uma vez. Depois, cada gasto feito com ele entra sozinho na fatura certa.'), novoK());
+  const guardado = memo.ler('cartao') || {}, k = ks.find(x => x.id === guardado.id) || ks[0], atual = hoje() > fatura(k.dia_fecha, hoje().slice(0, 7)).fim ? andaMes(hoje().slice(0, 7), 1) : hoje().slice(0, 7), mes = guardado.id === k.id && guardado.mes || atual, P = fatura(k.dia_fecha, mes);
+  const L = await listas(), [todos, soltos] = await Promise.all([q(sb.from('v_despesas').select('*').eq('cartao_id', k.id).gte('data_despesa', P.ini).lte('data_despesa', P.fim).in('situacao', ['lancada', 'aprovada']).order('data_despesa').order('id')),
+    q(sb.from('v_despesas').select('*').eq('forma_pagamento', 'cartao_corpo').is('cartao_id', null).in('situacao', ['lancada', 'aprovada']).order('id'))]);
+  const falta = todos.filter(d => d.situacao === 'lancada'), ir = x => { memo.por('cartao', { id: k.id, mes, ...x }); return refaz(); };
+  const nomeMes = new Date(mes + '-15T12:00:00Z').toLocaleDateString('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  return [h('section', { class: 'bloco' }, h('h1', null, 'Cartão da Corpo'),
+    ks.length > 1 ? h('div', { class: 'filtros' }, ks.map(x => h('button', { type: 'button', class: 'peq', 'aria-pressed': String(x.id === k.id), onclick: () => ir({ id: x.id, mes: null }) }, x.apelido + ', final ' + x.final))) : h('p', { class: 'mut' }, k.apelido + ', final ' + k.final),
+    h('div', { class: 'linha entre' }, acao('← Anterior', () => ir({ mes: andaMes(mes, -1) })), h('h2', null, 'Fatura de ' + nomeMes), mes < atual ? acao('Próxima →', () => ir({ mes: andaMes(mes, 1) })) : h('span', { class: 'mut' }, 'Fatura aberta')),
+    h('p', { class: 'mut' }, 'Compras de ' + data(P.ini) + ' a ' + data(P.fim) + '.'),
+    todos.length ? [h('p', null, h('b', null, 'Total lançado: ' + brl(soma(todos, 'valor'))), ' em ' + plural(todos.length, 'gasto', 'gastos') + '. Se a fatura do banco vier maior, falta lançar algum gasto.'),
+      falta.length ? h('p', { class: 'mut' }, plural(falta.length, 'gasto ainda espera', 'gastos ainda esperam') + ' a sua conferência.') : '',
+      acao('Baixar em planilha', () => baixarPlanilha('cartao-final-' + k.final + '-' + mes + '.csv', [['Data', 'Loja', 'CNPJ ou CPF', 'Valor', 'Tipo de gasto', 'Projeto', 'Peça', 'Local', 'Comprovante', 'Número', 'Tem foto', 'Situação', 'Lançado por'],
+        ...todos.map(d => [data(d.data_despesa), d.fornecedor, docBonito(d.fornecedor_documento), comCentavos(d.valor), d.rubrica, d.projeto, d.espetaculo, d.local, nomeDe(COMPROVANTE, d.tipo_documento), d.numero_documento, d.foto_caminho ? 'Sim' : 'Não', GAS[d.situacao][0], d.quem_lancou])]), 'bot'),
+      todos.map(d => linhaGasto(d, { onde: true, L }))] : h('p', null, 'Nenhum gasto neste período.')),
+    soltos.length ? h('section', { class: 'bloco' }, h('h2', null, 'Sem cartão definido'), h('p', { class: 'mut' }, 'Foram lançados antes de o cartão ser cadastrado. Toque em “Mudar” e salve para entrarem na fatura.'), soltos.map(d => linhaGasto(d, { onde: true, L }))) : '',
+    h('section', { class: 'bloco' }, h('details', null, h('summary', null, 'Mudar este cartão ou cadastrar outro'),
+      form({ id: 'cartao:' + k.id, principal: false, botao: 'Salvar mudança', campos: CAMPOS_CARTAO(k), enviar: async v => { await mudou(sb.from('cartoes_corpo').update(dadosCartao(v)).eq('id', k.id)); pronto('cartao:' + k.id); await refaz('Cartão atualizado.'); },
+        extra: h('button', { type: 'button', class: 'txt', onclick: () => janela('Tirar este cartão de uso?', 'Os gastos antigos continuam guardados.', [], 'Tirar de uso', async () => { await mudou(sb.from('cartoes_corpo').update({ ativo: false }).eq('id', k.id)); memo.tirar('cartao'); await refaz('Cartão fora de uso.'); }) }, 'Tirar de uso') }),
+      h('h3', null, 'Outro cartão'), novoK()))];
 }
 
 if (CFG.teste) $('faixa').textContent = 'Versão de teste · só dados inventados';

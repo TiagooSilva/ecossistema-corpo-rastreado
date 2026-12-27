@@ -37,6 +37,8 @@
     const antes = pos > 0 ? linhas.slice(Math.max(0, pos - 3), pos).reverse().find(nomeBom) : null;
     const nome = antes || (pos >= 0 ? null : linhas.slice(0, 4).find(nomeBom));
     if (nome) r.fornecedor = nome.replace(/^(raz[aã]o social|nome)[: ]+/i, '').slice(0, 120);
+    // Só os 4 últimos números, que o papel da maquininha mostra: "**** 1234" ou "final 1234"
+    const finais = [...new Set([...tudo.matchAll(/(?:[*xX•]{3,}[*xX•\s.-]*|\bfinal[ :nº°.]*)(\d{4})(?!\d)/g)].map(m => m[1]))]; if (finais.length) r.finais = finais;
     for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === '') delete r[k];
     return r;
   }
