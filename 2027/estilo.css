@@ -60,7 +60,7 @@ input[type=checkbox] { width:24px; height:24px; min-height:0; flex:none; accent-
 .item { padding:11px 0; border-bottom:1px solid #dcd9c2; display:flex; flex-wrap:wrap; gap:6px 14px; justify-content:space-between; align-items:center; }
 .item > div:first-child { flex:1 1 230px; } .item small { display:block; color:var(--mut); font-size:15px; }
 .valor { font-variant-numeric:tabular-nums; font-weight:700; white-space:nowrap; }
-.totais { margin:12px 0; } .totais div { display:flex; justify-content:space-between; padding:3px 0; } .totais .t { font-weight:800; font-size:20px; border-top:2px solid #000; margin-top:4px; padding-top:8px; }
+.totais { margin:12px 0; } .totais div { display:flex; justify-content:space-between; gap:12px; padding:3px 0; } .totais .t { font-weight:800; font-size:20px; border-top:2px solid #000; margin-top:4px; padding-top:8px; }
 details { margin:12px 0; border:1.5px solid #8d8b7a; border-radius:18px; padding:0 16px; } summary { cursor:pointer; font-weight:700; padding:12px 0; } details[open] { padding-bottom:14px; }
 .busca { position:relative; } .achados { border:1.5px solid #000; border-radius:16px; background:#fff; margin-top:4px; overflow:hidden; } .achados:empty { display:none; }
 .achados button { display:block; width:100%; border:0; border-radius:0; text-align:left; background:none; font-weight:500; } .achados button:hover, .achados button:focus-visible { background:var(--am); outline-offset:-3px; } .achados p { margin:0; padding:10px 16px; font-size:15px; color:var(--mut); }
