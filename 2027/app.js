@@ -351,14 +351,14 @@ async function carta({ chave, guardar, titulo, vars, para, explica, feito, envia
   const falha = e => { erro.textContent = e.message; erro.classList.remove('oculto'); erro.scrollIntoView({ block: 'nearest' }); }, tenta = (rot, f, cls = '') => acao(rot, async () => { try { await f(); } catch (e) { falha(e); } }, cls);
   const rascunho = async () => {
     if (tx.value.includes('[complete aqui')) throw new Error('Complete antes o que está entre colchetes.');
-    const { data: { session } } = await sb.auth.getSession(), r = await fetch(CFG.rascunho, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ entrada: session.access_token, assunto: as.value, corpo: tx.value }), signal: AbortSignal.timeout(45000) }), j = await r.json();
-    if (!j.ok) throw new Error(j.erro || 'Não consegui criar o rascunho. Copie o texto.'); aviso('O rascunho está no seu e-mail. Revise e envie por lá.');
+    const { data: { session } } = await sb.auth.getSession(), r = await fetch(CFG.rascunho, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ entrada: session.access_token, chave, assunto: as.value, corpo: tx.value }), signal: AbortSignal.timeout(60000) }), j = await r.json();
+    if (!j.ok) throw new Error(j.erro || 'Não consegui criar o rascunho. Copie o texto.'); aviso(j.anexo ? 'O rascunho está no seu e-mail, com o informativo anexado. Revise e envie por lá.' : 'O rascunho está no seu e-mail. Revise e envie por lá.');
   };
   ver();
   d.append(h('h2', null, titulo), h('p', { class: 'nota' }, explica || 'O texto já está pronto. Revise, mude o que quiser e envie pelo seu e-mail. O sistema não envia nada sozinho.'),
     h('p', null, 'Para: ', h('b', null, dest || 'falta o e-mail no cadastro desta pessoa'), CFG.teste ? h('small', { class: 'mut' }, ' (na fase de testes, mande só para você)') : ''), falta,
     h('div', { class: 'campo' }, h('label', { for: n + 'a' }, 'Assunto'), as), h('div', { class: 'campo' }, h('label', { for: n + 't' }, 'Mensagem'), tx),
-    m.anexo ? h('p', null, 'Anexe também: ', h('a', { href: m.anexo, target: '_blank', rel: 'noopener noreferrer' }, 'Informativo 001/2026')) : chave === 'acordo' ? h('p', { class: 'mut' }, 'Lembre de anexar o Informativo 001/2026.') : '', erro,
+    m.anexo ? h('p', null, CFG.rascunho ? 'Vai anexado sozinho no rascunho: ' : 'Anexe também: ', h('a', { href: m.anexo, target: '_blank', rel: 'noopener noreferrer' }, 'Informativo 001/2026')) : chave === 'acordo' ? h('p', { class: 'mut' }, 'Lembre de anexar o Informativo 001/2026.') : '', erro,
     h('div', { class: 'linha' }, CFG.rascunho ? tenta('Criar rascunho no meu e-mail', rascunho, 'pri') : '', tenta('Copiar a mensagem', () => copiar(tx.value, tx), CFG.rascunho ? '' : 'pri'), tenta('Copiar o assunto', () => copiar(as.value, as)), h('a', { class: 'bot', href: 'https://mail.google.com/mail/?view=cm&fs=1', target: '_blank', rel: 'noopener noreferrer' }, 'Abrir e-mail novo')),
     h('div', { class: 'linha' }, feito ? tenta(feito, async () => { await enviar(as.value.trim(), tx.value.trim()); memo.tirar(K); d.close(); }) : '', h('button', { type: 'button', class: 'txt', onclick: () => { memo.tirar(K); as.value = preencher(m.assunto, v); tx.value = preencher(m.corpo, v); ver(); } }, 'Voltar ao texto padrão'), h('button', { type: 'button', class: 'txt', onclick: () => d.close() }, 'Fechar')));
   d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal(); d.scrollTop = 0; return d;
@@ -367,7 +367,7 @@ async function textos() {
   if (!fin()) return h('section', { class: 'bloco' }, h('h1', null, 'Textos prontos'), h('p', null, 'Quem muda os textos é o administrativo.'));
   const ts = await q(sb.from('textos_prontos').select('*').order('nome'));
   return [h('section', { class: 'bloco' }, h('a', { href: '#/' }, '← Contratações'), h('h1', null, 'Textos prontos'), h('p', null, 'São os modelos dos e-mails. O que está entre chaves, como {nome} ou {valor}, o sistema troca sozinho. Quem envia ainda pode mudar o texto de cada pessoa.')),
-    ts.map(t => h('section', { class: 'bloco' }, h('h2', null, t.nome), form({ id: 'texto:' + t.chave, botao: 'Salvar modelo', campos: [{ nome: 'a', rot: 'Assunto', valor: t.assunto, larga: true }, { nome: 'c', rot: 'Mensagem', tipo: 'texto', limite: 8000, valor: t.corpo }, ...(t.chave === 'acordo' ? [{ nome: 'x', rot: 'Endereço do informativo', tipo: 'link', obrig: false, larga: true, valor: t.anexo }] : [])],
+    ts.map(t => h('section', { class: 'bloco' }, h('h2', null, t.nome), form({ id: 'texto:' + t.chave, botao: 'Salvar modelo', campos: [{ nome: 'a', rot: 'Assunto', valor: t.assunto, larga: true }, { nome: 'c', rot: 'Mensagem', tipo: 'texto', limite: 8000, valor: t.corpo }, ...(t.chave === 'acordo' ? [{ nome: 'x', rot: 'Endereço do informativo', tipo: 'link', obrig: false, larga: true, valor: t.anexo, ajuda: 'Cole o endereço de um PDF no Drive, aberto para quem tem o link. Ele vai anexado no rascunho do acordo.' }] : [])],
       enviar: async v => { await q(sb.from('textos_prontos').update({ assunto: v.a, corpo: v.c, ...(t.chave === 'acordo' ? { anexo: v.x } : {}) }).eq('chave', t.chave)); memo.tirar('texto:' + t.chave); await refaz('Modelo salvo.'); } })))];
 }
 
