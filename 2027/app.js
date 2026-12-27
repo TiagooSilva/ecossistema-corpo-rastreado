@@ -157,7 +157,7 @@ function janela(titulo, texto, campos, botao, enviar) {
   const f = form({ id: 'janela', semMemo: true, campos, botao, enviar: async v => { await enviar(v); fechar(); }, extra: h('button', { type: 'button', onclick: fechar }, 'Voltar') });
   d.append(h('h2', null, titulo), texto ? h('p', null, texto) : '', f);
   d.addEventListener('close', () => { d.remove(); if (fora && fora.isConnected) fora.focus(); });
-  document.body.append(d); d.showModal();
+  document.body.append(d); d.showModal(); return d;
 }
 const motivo = (rot = 'Motivo') => ({ nome: 'motivo', rot, tipo: 'texto' });
 function acao(rotulo, fazer, classe = 'peq') {
@@ -170,7 +170,7 @@ function topo() {
   const r = location.hash;
   $('topo').replaceChildren(...(EU ? [h('a', { class: 'logo', href: '#/' }, 'corpo rastreado'), h('nav', null,
     h('a', { href: '#/', class: r === '#/' || r === '' ? 'at' : '' }, 'Contratações'), h('a', { href: '#/nova', class: r.startsWith('#/nova') ? 'at' : '' }, 'Nova contratação'),
-    h('span', { class: 'mut' }, EU.nome), h('button', { class: 'peq', type: 'button', onclick: sair }, 'Sair'))] : []));
+    fin() ? h('a', { href: '#/conferir', class: r === '#/conferir' ? 'at' : '' }, 'Conferir gastos') : '', h('span', { class: 'mut' }, EU.nome), h('button', { class: 'peq', type: 'button', onclick: sair }, 'Sair'))] : []));
 }
 async function sair() { try { for (const k of Object.keys(sessionStorage)) if (k.startsWith('cr:')) sessionStorage.removeItem(k); } catch { } EU = null; LISTAS = null; await sb.auth.signOut({ scope: 'local' }); history.replaceState(null, '', location.pathname); entrada(); }
 function erroEntrada(e) {
@@ -220,8 +220,8 @@ async function rota() {
   const eu = ++vez, r = location.hash; topo(); window.scrollTo(0, 0);
   mostrar(h('p', { class: 'bloco' }, 'Carregando…'));
   try {
-    const m = r.match(/^#\/ficha\/(\d+)/);
-    const n = m ? await ficha(Number(m[1])) : r.startsWith('#/nova') ? await nova() : await lista();
+    const m = r.match(/^#\/ficha\/(\d+)/), g = r.match(/^#\/gastos\/(\d+)(?:\/(novo|previsto|mudar)(?:\/(\d+))?)?$/);
+    const n = g ? await (g[2] === 'previsto' ? previstoForm(Number(g[1])) : g[2] ? gastoForm(Number(g[1]), g[2] === 'mudar' ? Number(g[3]) : 0) : gastos(Number(g[1]))) : r === '#/conferir' ? await conferir() : m ? await ficha(Number(m[1])) : r.startsWith('#/nova') ? await nova() : await lista();
     if (eu === vez) mostrar(...[n].flat());
   } catch (e) { if (eu === vez) mostrar(h('section', { class: 'bloco' }, h('p', { class: 'erro' }, e.message), acao('Tentar de novo', rota, 'pri'))); }
 }
@@ -329,15 +329,16 @@ async function ficha(id) {
   const L = await listas(), por = t => sb.from(t).select('*').eq('contratacao_id', id);
   const [[c], [bruto]] = await Promise.all([q(sb.from('v_contratacoes').select('*').eq('id', id)), q(sb.from('contratacoes').select('*').eq('id', id))]);
   if (!c) return h('section', { class: 'bloco' }, h('h1', null, 'Contratação não encontrada'), h('p', null, 'Ela não existe ou não está com você.'), h('a', { class: 'bot', href: '#/' }, 'Voltar para a lista'));
-  const [passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes] = await Promise.all([q(por('v_ficha_contratacao').order('passo')), q(por('v_equipe').order('id')),
+  const [passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes, gs] = await Promise.all([q(por('v_ficha_contratacao').order('passo')), q(por('v_equipe').order('id')),
     q(por('orcamento_versoes').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_resumo').eq('tipo', 'enviado').order('numero', { ascending: false })), q(por('v_orcamento_linhas').eq('tipo', 'enviado').order('ordem').order('id')), rpc('pendencias_orcamento', { p_contratacao: id }),
-    q(por('pcap_versoes').order('numero', { ascending: false })), q(por('v_documentos_contratacao').order('documento')), q(por('parcelas').order('numero')), q(sb.from('pagamentos').select('*,pessoas(nome),rubricas(nome)').eq('contratacao_id', id).order('id')), q(por('decisoes').order('id', { ascending: false }))]);
+    q(por('pcap_versoes').order('numero', { ascending: false })), q(por('v_documentos_contratacao').order('documento')), q(por('parcelas').order('numero')), q(sb.from('pagamentos').select('*,pessoas(nome),rubricas(nome)').eq('contratacao_id', id).order('id')), q(por('decisoes').order('id', { ascending: false })), q(por('v_gastos_contratacao'))]);
   for (const p of passos) { if (p.passo === 3 && p.situacao === 'pendente') p.detalhe = 'Pronto para liberar'; if (p.passo === 11 && !parcelas.length) p.detalhe = 'Parcelas não cadastradas'; }
   const time = equipe.filter(e => !e.removida_em), ids = [...new Set(time.map(e => e.pessoa_id))];
   const alvo = ['contratacao_id.eq.' + id]; if (bruto.empresa_id) alvo.push('empresa_id.eq.' + bruto.empresa_id); if (ids.length) alvo.push('pessoa_id.in.(' + ids.join(',') + ')');
   const enviados = await q(sb.from('documentos').select('*').eq('situacao', 'enviado').or(alvo.join(',')).order('id', { ascending: false }));
   const parada = c.situacao === 'cancelada', F = fin() && !parada, P = !parada, feitos = passos.filter(p => p.situacao === 'feito').length;
   if (aberto === null) aberto = c.passo_atual;
+  const tg = totaisGastos(gs);
   const depois = async (texto, fid) => { if (fid) memo.tirar(fid); if (fichaId !== id || !location.hash.startsWith('#/ficha/' + id)) return; const y = scrollY, n = await ficha(id); if (location.hash.startsWith('#/ficha/' + id)) { mostrar(...[n].flat()); scrollTo(0, y); if (texto) aviso(texto); } };
   const k = s => 'f' + id + ':' + s, so = t => h('p', { class: 'mut' }, t);
   const versao = versoes[0], ult = pcap[0], esperando = ult && (ult.situacao === 'enviada' || ult.situacao === 'validada'), livre = P && versao && !versao.travada;
@@ -359,7 +360,7 @@ async function ficha(id) {
   const verOrc = () => {
     if (!versao) return so('Sem orçamento.');
     const li = linhas.filter(l => l.versao_id === versao.id), r = resumo.find(x => x.versao_id === versao.id);
-    const campos = l => [{ nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas, valor: l && l.rubrica_id }, { nome: 'p', rot: 'Pessoas', tipo: 'numero', valor: l ? l.pessoas : 1 }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: l ? l.quantidade : 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações, dias ou 1 se for verba' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: l ? String(l.valor_unitario).replace('.', ',') : '' }];
+    const campos = l => [{ nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas.filter(r => !r.dentro_de), valor: l && l.rubrica_id }, { nome: 'p', rot: 'Pessoas', tipo: 'numero', valor: l ? l.pessoas : 1 }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: l ? l.quantidade : 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações, dias ou 1 se for verba' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: l ? String(l.valor_unitario).replace('.', ',') : '' }];
     const dados = v => ({ rubrica_id: Number(v.r), pessoas: v.p, quantidade: v.q, valor_unitario: v.v });
     return [h('div', { class: 'linha entre' }, h('h3', null, 'Orçamento para o Sesc' + (versoes.length > 1 ? ', versão ' + versao.numero : '')), versao.travada ? tag('Travado: já foi enviado') : ''),
       li.map(l => h('div', { class: 'item' }, h('div', null, h('b', null, l.rubrica), h('small', null, plural(Number(l.pessoas).toLocaleString('pt-BR'), 'pessoa', 'pessoas'), ' × ', Number(l.quantidade).toLocaleString('pt-BR'), ' × ', brl(l.valor_unitario))), h('span', { class: 'valor' }, brl(l.total)),
@@ -417,8 +418,175 @@ async function ficha(id) {
   const NOME = { cnpj: 'CNPJ', pcap: 'PCAP', contratacao: 'Contratação', pagar_antes_de_receber: 'Pagar antes de receber', despesa: 'Despesa', pedido: 'Pedido' };
   return [h('section', { class: 'bloco' }, h('a', { href: '#/' }, '← Contratações'), h('div', { class: 'linha entre' }, h('h1', null, c.espetaculo), tag(...SIT[c.situacao])), h('p', null, c.local, c.cidade ? ' (' + c.cidade + ')' : '', ' · ', periodo(c), c.apresentacoes ? ' · ' + plural(c.apresentacoes, 'apresentação', 'apresentações') : ''), parada ? h('p', { class: 'erro' }, 'Cancelada: ' + bruto.motivo_cancelamento) : '',
       h('div', { class: 'barra' }, svg), h('p', { class: 'mut' }, feitos + ' de 12 passos feitos'), h('div', { class: 'numeros' }, [['Enviado ao Sesc', c.valor_enviado], ['Aprovado', c.valor_aprovado], ['Recebido', c.recebido]].map(([a, b]) => h('div', null, a, h('b', null, brl(b)))))),
+    h('section', { class: 'bloco' }, h('div', { class: 'linha entre' }, h('h2', null, 'Despesas de produção'), P ? h('a', { class: 'bot pri', href: '#/gastos/' + id + '/novo' }, 'Novo gasto') : ''),
+      h('div', { class: 'numeros' }, [['Previsto', tg.prev], ['Já gasto', tg.gasto], [tg.resta < 0 ? 'Passou' : 'Resta', Math.abs(tg.resta)]].map(([a, b]) => h('div', null, a, h('b', null, brl(b))))), h('p', { class: 'mut abre' }, h('a', { href: '#/gastos/' + id }, 'Ver os gastos por tipo'))),
     ul, h('section', { class: 'bloco' }, h('details', null, h('summary', null, 'O que já foi decidido (' + decisoes.length + ')'), decisoes.length ? decisoes.map(d => h('div', { class: 'item' }, h('div', null, h('b', null, (NOME[d.assunto] || d.assunto) + ': ' + d.resultado), h('small', null, quando(d.decidido_em), ' · ', (L.usuarios.find(u => u.id === d.decidido_por) || {}).nome || 'outra pessoa', d.motivo ? ' · ' + d.motivo : '')), d.valor !== null ? h('span', { class: 'valor' }, brl(d.valor)) : '')) : so('Nada ainda.')),
       P && c.situacao !== 'encerrada' ? h('button', { type: 'button', class: 'txt', onclick: () => janela('Cancelar esta contratação', 'Ela sai da lista em andamento e não pode ser reaberta. Nada é apagado.', [motivo()], 'Cancelar contratação', async v => { await rpc('cancelar_contratacao', { p_id: id, p_motivo: v.motivo }); await depois('Contratação cancelada.'); }) }, 'Cancelar esta contratação') : '')];
+}
+
+// ---------- despesas de produção ----------
+const GAS = { lancada: ['Falta conferir', 'alerta'], aprovada: ['Conferido', 'ok'], recusada: ['Recusado', 'ruim'], corrigida: ['Trocado por uma correção', ''] };
+const FORMA = [{ id: 'cartao_corpo', nome: 'Cartão da Corpo' }, { id: 'pagamento_direto', nome: 'Pix ou boleto da Corpo' }, { id: 'adiantamento', nome: 'Dinheiro de adiantamento' }, { id: 'reembolso', nome: 'Alguém pagou do próprio bolso' }];
+const COMPROVANTE = [{ id: 'cupom_fiscal', nome: 'Cupom fiscal' }, { id: 'nota_fiscal', nome: 'Nota fiscal' }, { id: 'recibo', nome: 'Recibo' }, { id: 'outro', nome: 'Não tem nota nem recibo' }];
+const nomeDe = (l, id) => (l.find(x => x.id === id) || {}).nome || '';
+const soma = (l, c) => Math.round(l.reduce((s, x) => s + Number(x[c] || 0) * 100, 0)) / 100;
+const docBonito = d => !d ? '' : d.length === 14 ? d.replace(/^(.{2})(.{3})(.{3})(.{4})(.{2})$/, '$1.$2.$3/$4-$5') : d.length === 11 ? '***.' + d.slice(3, 6) + '.' + d.slice(6, 9) + '-**' : d;
+async function refaz(texto) { const y = scrollY; await rota(); scrollTo(0, y); if (texto) aviso(texto); }
+// Pergunta com sim ou não. Fechar a janela vale como não.
+const perguntar = (titulo, texto, sim) => new Promise(res => { let r = false; janela(titulo, texto, [], sim, async () => { r = true; }).addEventListener('close', () => res(r)); });
+
+async function cabecaGastos(id) {
+  const [c] = await q(sb.from('v_contratacoes').select('*').eq('id', id));
+  if (!c) throw new Error('Contratação não encontrada. Ela não existe ou não está com você.');
+  return { c, topoG: h('p', null, c.espetaculo, ' · ', c.local, ' · ', periodo(c)) };
+}
+async function verComprovante(d) {
+  if (!d.foto_caminho) return;
+  const arq = await q(sb.storage.from('comprovantes').download(d.foto_caminho)), url = URL.createObjectURL(arq), pdf = d.foto_caminho.endsWith('.pdf');
+  const dlg = h('dialog', { class: 'foto' }), f = () => dlg.close();
+  dlg.append(h('h2', null, d.fornecedor), h('p', null, brl(d.valor), ' · ', data(d.data_despesa)), pdf ? h('p', null, 'O comprovante é um PDF.') : h('img', { src: url, alt: 'Foto do comprovante' }),
+    h('div', { class: 'linha' }, h('a', { class: 'bot', href: url, target: '_blank', rel: 'noopener' }, pdf ? 'Abrir o PDF' : 'Abrir em tamanho grande'), h('button', { type: 'button', onclick: f }, 'Fechar')));
+  dlg.addEventListener('close', () => { dlg.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000); });
+  document.body.append(dlg); dlg.showModal();
+}
+// Um gasto, com os botões que valem para quem está olhando
+function linhaGasto(d, { onde, P = true, L } = {}) {
+  const F = fin(), porque = d.situacao === 'recusada' || d.situacao === 'corrigida' ? d.motivo_decisao : '';
+  return h('div', { class: 'item' }, h('div', null, h('b', null, d.fornecedor), h('small', null, [onde && d.espetaculo + ', ' + d.local, data(d.data_despesa), d.rubrica, nomeDe(FORMA, d.forma_pagamento), nomeDe(COMPROVANTE, d.tipo_documento) + (d.numero_documento ? ' ' + d.numero_documento : ''), docBonito(d.fornecedor_documento), 'lançado por ' + (d.quem_lancou || 'outra pessoa')].filter(Boolean).join(' · ')),
+    d.observacao ? h('small', null, 'Observação: ' + d.observacao) : '', porque ? h('small', null, 'Motivo: ' + porque) : '', !d.foto_caminho && !d.link_comprovante ? h('small', null, h('b', null, 'Sem foto do comprovante')) : ''),
+    h('span', { class: 'valor' }, brl(d.valor)), tag(...GAS[d.situacao]), h('div', { class: 'linha' },
+      d.foto_caminho ? acao('Ver comprovante', () => verComprovante(d)) : '',
+      F && d.situacao === 'lancada' ? [acao('Aprovar', async () => { await rpc('decidir_despesa', { p_id: d.id, p_aprovar: true }); await refaz('Gasto aprovado.'); }, 'peq pri'),
+        h('button', { type: 'button', class: 'peq', onclick: () => janela('Recusar o gasto de ' + brl(d.valor), 'Quem lançou vê o motivo.', [motivo('O que está errado')], 'Recusar', async v => { await rpc('decidir_despesa', { p_id: d.id, p_aprovar: false, p_motivo: v.motivo }); await refaz('Gasto recusado.'); }) }, 'Recusar')] : '',
+      F && d.situacao === 'aprovada' && L ? h('button', { type: 'button', class: 'txt', onclick: () => janela('Corrigir gasto já conferido', 'O gasto antigo fica guardado e nasce um novo, para conferir de novo.', [{ nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: comCentavos(d.valor) }, { nome: 'd', rot: 'Data', tipo: 'data', valor: d.data_despesa, max: hoje() }, { nome: 'r', rot: 'Tipo de gasto', tipo: 'lista', opcoes: tiposDeGasto(L), valor: d.rubrica_id, larga: true }, motivo()], 'Corrigir', async v => { await rpc('corrigir_despesa', { p_id: d.id, p_motivo: v.motivo, p_valor: v.v, p_data: v.d, p_rubrica: Number(v.r) }); await refaz('Correção criada. Falta conferir de novo.'); }) }, 'Corrigir') : '',
+      d.situacao === 'lancada' && P && d.contratacao_id ? [h('a', { class: 'bot peq', href: '#/gastos/' + d.contratacao_id + '/mudar/' + d.id }, 'Mudar'),
+        h('button', { type: 'button', class: 'txt', onclick: () => janela('Apagar este gasto?', d.fornecedor + ', ' + brl(d.valor) + '. Ele sai da conta.', [], 'Apagar', async () => { await mudou(sb.from('despesas').delete().eq('id', d.id)); await refaz('Gasto apagado.'); }) }, 'Apagar')] : ''));
+}
+const tiposDeGasto = L => { const pai = new Set(L.rubricas.map(r => r.dentro_de).filter(Boolean)); return L.rubricas.filter(r => r.aceita_gasto && !pai.has(r.id)); };
+const numeroG = (rot, v, cls) => h('span', { class: 'valor ' + (cls || '') }, h('small', null, rot), brl(v));
+function totaisGastos(g) { const prev = soma(g, 'previsto'), gasto = soma(g, 'gasto'); return { prev, gasto, resta: Math.round((prev - gasto) * 100) / 100, pcap: soma(g, 'pcap'), conferir: soma(g, 'a_conferir'), passou: g.filter(x => Number(x.resta) < 0) }; }
+
+async function gastos(id) {
+  const L = await listas(), { c, topoG } = await cabecaGastos(id), P = c.situacao !== 'cancelada', F = fin() && P;
+  const [g0, ds, adi, trab] = await Promise.all([q(sb.from('v_gastos_contratacao').select('*').eq('contratacao_id', id).order('rubrica_id')), q(sb.from('v_despesas').select('*').eq('contratacao_id', id).order('data_despesa', { ascending: false }).order('id', { ascending: false })),
+    q(sb.from('v_pedidos_verba').select('*').eq('contratacao_id', id).eq('tipo', 'adiantamento').order('id')), q(sb.from('orcamento_versoes').select('id,numero,observacao,criado_em').eq('contratacao_id', id).eq('tipo', 'trabalho').eq('travada', true).order('numero', { ascending: false }).limit(1))]);
+  const g = g0.filter(x => Number(x.previsto) || Number(x.gasto)), T = totaisGastos(g), proprias = new Set(g.map(x => x.rubrica_id)), contam = ds.filter(d => d.situacao === 'lancada' || d.situacao === 'aprovada');
+  const da = x => contam.filter(d => d.rubrica_id === x.rubrica_id || (d.dentro_de === x.rubrica_id && !proprias.has(d.rubrica_id)));
+  const pais = new Set(L.rubricas.map(r => r.dentro_de).filter(Boolean)), semDividir = g.find(x => pais.has(x.rubrica_id) && Number(x.previsto) > 0);
+  const linha = x => { const l = da(x); return h('details', { class: 'gasto' }, h('summary', null, h('b', null, x.rubrica), numeroG('Previsto', x.previsto), numeroG('Já gasto', x.gasto), numeroG(Number(x.resta) < 0 ? 'Passou' : 'Resta', Math.abs(x.resta), Number(x.resta) < 0 ? 'passou' : '')), l.length ? l.map(d => linhaGasto(d, { P, L })) : h('p', { class: 'mut' }, 'Nenhum gasto aqui ainda.')); };
+  const fora = ds.filter(d => d.situacao === 'recusada' || d.situacao === 'corrigida');
+  const SITA = { solicitado: ['Esperando o financeiro', 'alerta'], aprovado: ['Aprovado, falta pagar', 'alerta'], pago: ['Com a pessoa', 'alerta'], prestado: ['Encerrado', 'ok'], recusado: ['Recusado', 'ruim'] };
+  const verAdi = a => { const s = Number(a.saldo_a_devolver); return h('div', { class: 'item' }, h('div', null, h('b', null, a.favorecido), h('small', null, 'Recebeu ' + brl(a.valor_total) + ' · comprovou ' + brl(a.comprovado)), a.situacao === 'pago' ? h('small', null, h('b', null, s > 0 ? 'Falta comprovar ' + brl(s) : s < 0 ? 'Gastou ' + brl(-s) + ' a mais: a Corpo precisa devolver' : 'Tudo comprovado')) : '', a.observacao ? h('small', null, a.observacao) : ''), h('span', { class: 'valor' }, brl(a.valor_total)), tag(...SITA[a.situacao]),
+    F ? h('div', { class: 'linha' }, a.situacao === 'solicitado' ? [acao('Aprovar', async () => { await rpc('decidir_pedido', { p_id: a.id, p_aprovar: true }); await refaz('Adiantamento aprovado.'); }, 'peq pri'), h('button', { type: 'button', class: 'peq', onclick: () => janela('Recusar adiantamento', '', [motivo()], 'Recusar', async v => { await rpc('decidir_pedido', { p_id: a.id, p_aprovar: false, p_motivo: v.motivo }); await refaz('Adiantamento recusado.'); }) }, 'Recusar')] : '',
+      a.situacao === 'aprovado' ? h('button', { type: 'button', class: 'peq pri', onclick: () => janela('Pagou ' + brl(a.valor_total) + ' para ' + a.favorecido + '?', '', [{ nome: 'd', rot: 'Dia do pagamento', tipo: 'data', valor: hoje(), max: hoje() }], 'Confirmar pagamento', async v => { await rpc('avancar_pedido', { p_id: a.id, p_situacao: 'pago', p_data: v.d }); await refaz('Pagamento registrado.'); }) }, 'Já paguei') : '',
+      a.situacao === 'pago' ? h('button', { type: 'button', class: 'peq', onclick: () => janela('Encerrar o adiantamento de ' + a.favorecido, s > 0 ? 'Confirme que a pessoa devolveu ' + brl(s) + '. Depois de encerrar, não entra mais gasto nele.' : s < 0 ? 'Confirme que a Corpo pagou a diferença de ' + brl(-s) + '.' : 'Tudo foi comprovado. Depois de encerrar, não entra mais gasto nele.', [], 'Encerrar', async () => { await rpc('avancar_pedido', { p_id: a.id, p_situacao: 'prestado' }); await refaz('Adiantamento encerrado.'); }) }, 'Encerrar') : '') : ''); };
+  const kA = 'g' + id + ':adi', chaveA = memo.ler(kA + ':chave') || crypto.randomUUID(); memo.por(kA + ':chave', chaveA);
+  return [h('section', { class: 'bloco' }, h('a', { href: '#/ficha/' + id }, '← Ficha da contratação'), h('div', { class: 'linha entre' }, h('h1', null, 'Despesas de produção'), P ? h('a', { class: 'bot pri', href: '#/gastos/' + id + '/novo' }, 'Novo gasto') : ''), topoG,
+    !P ? h('p', { class: 'erro' }, 'Contratação cancelada: não entra gasto novo.') : '',
+    semDividir ? h('div', { class: 'falta' }, h('b', null, 'Falta dividir ' + brl(semDividir.previsto)), ' A PCAP traz “' + semDividir.rubrica + '” num valor só. ', P ? h('a', { href: '#/gastos/' + id + '/previsto' }, 'Dividir por tipo de gasto') : '') : '',
+    g.length ? h('div', { class: 'gastos' }, h('div', { class: 'cab', 'aria-hidden': 'true' }, ['Tipo de gasto', 'Previsto', 'Já gasto', 'Resta'].map(t => h('span', null, t))), g.map(linha), h('div', { class: 'tot' }, h('b', null, 'Total'), numeroG('Previsto', T.prev), numeroG('Já gasto', T.gasto), numeroG(T.resta < 0 ? 'Passou' : 'Resta', Math.abs(T.resta), T.resta < 0 ? 'passou' : ''))) : h('p', { class: 'mut' }, 'A PCAP ainda não tem gasto previsto. Inclua “Despesas de Produção”, transporte ou alimentação no orçamento, no passo 2 da ficha.'),
+    T.passou.length ? h('p', { class: 'falta' }, 'Passou do previsto em ' + T.passou.map(x => x.rubrica + ' (' + brl(-x.resta) + ')').join(', ') + '. O que passa daqui diminui o dinheiro do cachê.') : '',
+    T.conferir ? h('p', { class: 'mut' }, 'Do que já foi gasto, ' + brl(T.conferir) + ' ainda espera a conferência do financeiro.') : '',
+    h('p', { class: 'mut' }, trab[0] ? ['Previsão ajustada em ' + quando(trab[0].criado_em) + (trab[0].observacao ? ': ' + trab[0].observacao : '') + '. ', 'A PCAP previa ' + brl(soma(g0, 'pcap')) + '. '] : g.length ? 'O previsto veio da PCAP. ' : '', P && g0.length ? h('a', { href: '#/gastos/' + id + '/previsto' }, 'Ajustar a previsão') : '')),
+  h('section', { class: 'bloco' }, h('h2', null, 'Adiantamentos'), h('p', { class: 'mut' }, 'Dinheiro entregue a alguém para gastar na produção. Só vira gasto quando a nota é lançada.'), adi.map(verAdi),
+    P ? h('details', null, h('summary', null, 'Pedir adiantamento'), form({ id: kA, principal: false, botao: 'Pedir', campos: [{ nome: 'p', rot: 'Quem vai receber', tipo: 'pessoa' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro' }, { nome: 'o', rot: 'Para que é', larga: true }], enviar: async v => { if (!(v.v > 0)) throw new Error('O valor precisa ser maior que zero.'); await q(sb.from('pedidos_verba').insert({ chave_envio: chaveA, projeto_id: c.projeto_id, contratacao_id: id, tipo: 'adiantamento', favorecido_id: Number(v.p), valor: v.v, observacao: v.o })); memo.tirar(kA); memo.tirar(kA + ':chave'); await refaz('Pedido enviado ao financeiro.'); } })) : ''),
+  fora.length ? h('section', { class: 'bloco' }, h('details', null, h('summary', null, 'Recusados e corrigidos (' + fora.length + ')'), fora.map(d => linhaGasto(d, { P, L })))) : ''];
+}
+
+// ---------- foto da nota ----------
+async function prepararFoto(arq) {
+  if (arq.size > 40e6) throw new Error('O arquivo é grande demais. Tire a foto de novo.');
+  const bytes = await arq.arrayBuffer(), hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+  if (arq.type === 'application/pdf') { if (arq.size > 10e6) throw new Error('O PDF passa de 10 MB. Tire uma foto da nota.'); return { hash, ext: 'pdf', blob: arq }; }
+  let bmp; try { bmp = await createImageBitmap(arq); } catch { throw new Error('Não consegui abrir esta imagem. Tire a foto de novo ou mande em PDF.'); }
+  const k = Math.min(1, 2200 / Math.max(bmp.width, bmp.height)), cv = h('canvas', { width: Math.round(bmp.width * k), height: Math.round(bmp.height * k) }), x = cv.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, cv.width, cv.height); x.drawImage(bmp, 0, 0, cv.width, cv.height); bmp.close();
+  const blob = await new Promise(r => cv.toBlob(r, 'image/jpeg', .85)); if (!blob) throw new Error('Não consegui abrir esta imagem. Tire a foto de novo.');
+  return { hash, ext: 'jpg', blob };
+}
+async function textoDaFoto(foto) {
+  const { data: { session } } = await sb.auth.getSession(), b64 = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = no; r.readAsDataURL(foto.blob); });
+  const r = await fetch(CFG.leitura, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ entrada: session.access_token, tipo: foto.blob.type, arquivo: b64 }), signal: AbortSignal.timeout(45000) });
+  const j = await r.json(); if (!j.ok) throw new Error(j.erro || 'leitura'); return j.texto;
+}
+
+async function gastoForm(id, qual) {
+  const L = await listas(), { c, topoG } = await cabecaGastos(id);
+  const [d] = qual ? await q(sb.from('v_despesas').select('*').eq('id', qual).eq('contratacao_id', id)) : [];
+  if (c.situacao === 'cancelada') throw new Error('Esta contratação foi cancelada. Não entra gasto novo.');
+  if (qual && (!d || d.situacao !== 'lancada')) throw new Error('Este gasto já foi conferido e não pode ser mudado aqui.');
+  const adi = (await q(sb.from('v_pedidos_verba').select('id,favorecido,saldo_a_devolver,situacao').eq('contratacao_id', id).eq('tipo', 'adiantamento'))).filter(a => a.situacao === 'aprovado' || a.situacao === 'pago' || (d && a.id === d.pedido_id));
+  const F = 'g' + id + ':gasto' + (qual || ''), chave = memo.ler(F + ':chave') || crypto.randomUUID(); memo.por(F + ':chave', chave);
+  let foto = memo.ler(F + ':foto') || (d && d.foto_caminho ? { caminho: d.foto_caminho, hash: d.foto_hash } : null), ocupado = false, vezF = 0;
+  const estado = h('p', { role: 'status', class: 'mut' }), entradaFoto = h('input', { type: 'file', accept: 'image/*,application/pdf', id: 'foto', class: 'some' }), botaoFoto = h('label', { for: 'foto', class: 'bot pri' });
+  const dizer = (t, cls = 'mut') => { estado.className = cls; estado.textContent = t; };
+  const pintar = () => { botaoFoto.textContent = foto ? 'Trocar a foto' : 'Tirar foto ou escolher arquivo'; };
+  pintar(); if (foto) dizer('A foto do comprovante já está guardada.', 'nota'); else dizer(CFG.leitura ? 'Comece pela foto: o sistema tenta preencher o resto para você conferir.' : 'Comece pela foto da nota, do cupom ou do recibo.');
+  const por = (nome, v) => { const el = f.els[nome]; if (v === undefined || v === null || v === '' || el.value) return false; el.value = v; el.dispatchEvent(new Event('input')); return true; };
+  entradaFoto.addEventListener('change', async () => {
+    const arq = entradaFoto.files[0]; entradaFoto.value = ''; if (!arq) return; const eu = ++vezF; ocupado = true; dizer('Guardando a foto…');
+    try {
+      const p = await prepararFoto(arq), caminho = id + '/' + crypto.randomUUID() + '.' + p.ext;
+      await q(sb.storage.from('comprovantes').upload(caminho, p.blob, { contentType: p.blob.type, upsert: false }));
+      if (eu !== vezF) return; foto = { caminho, hash: p.hash }; memo.por(F + ':foto', foto); pintar(); ocupado = false; dizer('Foto guardada. Agora preencha e confira.', 'nota');
+      if (!CFG.leitura) return;
+      dizer('Foto guardada. Lendo a nota… você já pode ir preenchendo.', 'nota');
+      try {
+        const r = lerNota(await textoDaFoto(p), L.empresas.map(e => e.cnpj || ''), hoje()); if (eu !== vezF) return;
+        if (r.documento) { const [x] = await q(sb.from('fornecedores').select('nome').eq('documento', r.documento)); if (x) r.fornecedor = x.nome; }
+        const pos = [['valor', r.valor && comCentavos(r.valor)], ['data', r.data], ['forn', r.fornecedor], ['doc', docBonito(r.documento)], ['tipo', r.tipo], ['num', r.numero], ['serie', r.serie]].filter(([n, v]) => por(n, v)).length;
+        const difere = [r.valor && dinheiro(f.els.valor.value) !== r.valor && 'valor ' + brl(r.valor), r.data && f.els.data.value !== r.data && 'data ' + data(r.data)].filter(Boolean);
+        if (!Object.keys(r).length) dizer('Não consegui ler esta foto. Preencha à mão.', 'falta');
+        else if (difere.length) dizer('Li a nota, e ela parece ter outra coisa: ' + difere.join(' e ') + '. Confira antes de salvar.', 'falta');
+        else dizer('Li a nota' + (pos ? ' e preenchi o que consegui' : ' e ela combina com o que você preencheu') + '. Confira tudo antes de salvar.', 'nota');
+      } catch (e) { if (eu === vezF) dizer('A foto está guardada, mas não consegui ler. Preencha à mão.', 'falta'); }
+    } catch (e) { if (eu === vezF) { ocupado = false; dizer(e.message, 'erro'); } }
+  });
+  const mostra = els => { const a = els.forma.value === 'adiantamento'; els.pedido.closest('.campo').classList.toggle('oculto', !a); if (a && adi.length === 1 && !els.pedido.value) els.pedido.value = adi[0].id; };
+  const f = form({ id: F, botao: qual ? 'Salvar mudança' : 'Salvar gasto', campos: [
+    { nome: 'valor', rot: 'Valor', tipo: 'dinheiro', valor: d ? comCentavos(d.valor) : '' }, { nome: 'data', rot: 'Data da compra', tipo: 'data', valor: d && d.data_despesa, max: hoje() },
+    { nome: 'rub', rot: 'Tipo de gasto', tipo: 'lista', opcoes: tiposDeGasto(L), valor: d && d.rubrica_id }, { nome: 'forma', rot: 'Como foi pago', tipo: 'lista', opcoes: FORMA.filter(x => x.id !== 'adiantamento' || adi.length), valor: d && d.forma_pagamento },
+    { nome: 'pedido', rot: 'De qual adiantamento', tipo: 'lista', obrig: false, larga: true, opcoes: adi.map(a => ({ id: a.id, nome: a.favorecido + ', falta comprovar ' + brl(a.saldo_a_devolver) })), valor: d && d.pedido_id },
+    { nome: 'forn', rot: 'Loja ou fornecedor', valor: d && d.fornecedor, larga: true }, { nome: 'doc', rot: 'CNPJ ou CPF da loja', obrig: false, valor: d && d.fornecedor_documento },
+    { nome: 'tipo', rot: 'Comprovante', tipo: 'lista', opcoes: COMPROVANTE, valor: d && d.tipo_documento }, { nome: 'num', rot: 'Número da nota', obrig: false, valor: d && d.numero_documento }, { nome: 'serie', rot: 'Série', obrig: false, valor: d && d.serie_documento },
+    { nome: 'obs', rot: 'Observação', tipo: 'texto', obrig: false, valor: d && d.observacao, ajuda: 'Obrigatória se faltar a foto, se não houver nota ou se alguém pagou do próprio bolso.' }],
+    aoMudar: (v, els) => mostra(els),
+    enviar: async v => {
+      if (ocupado) throw new Error('A foto ainda está sendo guardada. Espere um instante.');
+      if (v.forma === 'adiantamento' && !v.pedido) throw new Error('Escolha de qual adiantamento saiu o dinheiro.');
+      const a = { p_contratacao: id, p_rubrica: Number(v.rub), p_data: v.data, p_valor: v.valor, p_forma: v.forma, p_tipo: v.tipo, p_fornecedor: v.forn, p_documento: v.doc, p_numero: v.num, p_serie: v.serie, p_pedido: v.forma === 'adiantamento' ? Number(v.pedido) : null, p_observacao: v.obs, p_foto: foto && foto.caminho, p_hash: foto && foto.hash, p_chave: chave, p_id: qual || null, p_confirmado: [] };
+      let r = await rpc('salvar_despesa', a);
+      while (r.confirmar) { if (!await perguntar('Confira antes', r.texto, 'Sim, é outro')) throw new Error('Nada foi salvo. ' + (r.confirmar === 'fornecedor' ? 'Escolha a loja que já existe.' : 'Este gasto já estava lançado.')); a.p_confirmado.push(r.confirmar); r = await rpc('salvar_despesa', a); }
+      memo.tirar(F); memo.tirar(F + ':foto'); memo.tirar(F + ':chave'); aviso(qual ? 'Mudança salva.' : 'Gasto salvo. O financeiro vai conferir.'); location.hash = '#/gastos/' + id;
+    }, extra: [h('a', { class: 'bot', href: '#/gastos/' + id }, 'Voltar'), acao('Limpar tudo', async () => { memo.tirar(F); memo.tirar(F + ':foto'); memo.tirar(F + ':chave'); await rota(); }, 'txt')] });
+  mostra(f.els); f.els.valor.setAttribute('enterkeyhint', 'next'); f.els.doc.inputMode = 'numeric';
+  // Lojas já cadastradas aparecem enquanto digita; o CNPJ já conhecido traz o nome
+  const achados = h('div', { class: 'achados' }); let n = 0, tempo; f.els.forn.after(achados);
+  f.els.forn.addEventListener('input', ev => { clearTimeout(tempo); const eu = ++n, t = semAcento(f.els.forn.value); if (t.length < 3 || !ev.isTrusted) return achados.replaceChildren(); tempo = setTimeout(async () => { try { const r = await q(sb.from('fornecedores').select('nome,documento').eq('ativo', true).ilike('nome_busca', '%' + t + '%').order('nome').limit(6)); if (eu !== n) return;
+    achados.replaceChildren(...r.map(x => h('button', { type: 'button', onclick: () => { f.els.forn.value = x.nome; f.els.doc.value = x.documento || ''; achados.replaceChildren(); f.els.doc.dispatchEvent(new Event('change')); } }, x.nome, x.documento ? ' · ' + docBonito(x.documento) : ''))); } catch { } }, 250); });
+  f.els.doc.addEventListener('input', async () => { const t = f.els.doc.value.replace(/[^0-9A-Za-z]/g, '').toUpperCase(); if (t.length !== 14 && t.length !== 11) return; try { const [x] = await q(sb.from('fornecedores').select('nome').eq('documento', t)); if (x) { f.els.forn.value = x.nome; achados.replaceChildren(); f.els.forn.dispatchEvent(new Event('change')); } } catch { } });
+  return h('section', { class: 'bloco' }, h('a', { href: '#/gastos/' + id }, '← Despesas de produção'), h('h1', null, qual ? 'Mudar gasto' : 'Novo gasto'), topoG, h('div', { class: 'linha fotoB' }, entradaFoto, botaoFoto, foto && d && d.foto_caminho === foto.caminho ? acao('Ver comprovante', () => verComprovante(d), '') : ''), estado, f);
+}
+
+async function previstoForm(id) {
+  const L = await listas(), { c, topoG } = await cabecaGastos(id); if (c.situacao === 'cancelada') throw new Error('Esta contratação foi cancelada.');
+  const [g, [t]] = await Promise.all([q(sb.from('v_gastos_contratacao').select('*').eq('contratacao_id', id)), q(sb.from('orcamento_versoes').select('id').eq('contratacao_id', id).eq('tipo', 'trabalho').eq('travada', true).order('numero', { ascending: false }).limit(1))]);
+  const pcap = soma(g, 'pcap'), tipos = tiposDeGasto(L), pais = new Set(L.rubricas.map(r => r.dentro_de).filter(Boolean)), junto = g.find(x => pais.has(x.rubrica_id) && Number(x.previsto) > 0);
+  const val = id => { const x = g.find(y => y.rubrica_id === id); return x && Number(x.previsto) ? comCentavos(x.previsto) : ''; }, conta = h('p', { role: 'status' });
+  const F = 'g' + id + ':previsto' + (t ? t.id : '');
+  const contar = els => { const s = Math.round(tipos.reduce((a, r) => a + (dinheiro(els['r' + r.id].value) || 0) * 100, 0)) / 100, dif = Math.round((pcap - s) * 100) / 100; conta.className = dif ? 'falta' : 'nota'; conta.replaceChildren('Na PCAP: ', h('b', null, brl(pcap)), '. Sua soma: ', h('b', null, brl(s)), dif > 0 ? '. Faltam ' + brl(dif) + '.' : dif < 0 ? '. Passou ' + brl(-dif) + '.' : '. Fechou certinho.'); els.motivo.closest('.campo').classList.toggle('oculto', !dif); };
+  const f = form({ id: F, botao: 'Salvar previsão', campos: [...tipos.map(r => ({ nome: 'r' + r.id, rot: r.nome, tipo: 'dinheiro', obrig: false, valor: val(r.id) })), { nome: 'motivo', rot: 'Por que o plano mudou', tipo: 'texto', obrig: false, ajuda: 'Só precisa quando a soma é diferente da PCAP.' }], aoMudar: (v, els) => contar(els),
+    enviar: async v => { await rpc('salvar_previsto', { p_contratacao: id, p_linhas: tipos.map(r => ({ rubrica: r.id, valor: v['r' + r.id] || 0 })), p_base: t ? t.id : null, p_motivo: v.motivo }); memo.tirar(F); aviso('Previsão salva. A PCAP não mudou.'); location.hash = '#/gastos/' + id; }, extra: h('a', { class: 'bot', href: '#/gastos/' + id }, 'Voltar') });
+  for (const x of f.querySelectorAll('.campo:not(.larga) label')) x.textContent = x.textContent.replace(' (se tiver)', '');
+  contar(f.els);
+  return h('section', { class: 'bloco' }, h('a', { href: '#/gastos/' + id }, '← Despesas de produção'), h('h1', null, 'Previsão dos gastos'), topoG, junto ? h('p', null, 'A PCAP traz ', h('b', null, brl(junto.previsto) + ' em “' + junto.rubrica + '”'), ', num valor só. Divida entre os tipos abaixo. Se quiser, deixe uma parte em “Imprevistos”.') : h('p', { class: 'mut' }, 'Mude o que for preciso. A PCAP continua guardada como foi enviada.'), conta, f);
+}
+
+async function conferir() {
+  if (!fin()) return h('section', { class: 'bloco' }, h('h1', null, 'Conferir gastos'), h('p', null, 'Quem confere é o financeiro.'));
+  const L = await listas(), [ds, ad] = await Promise.all([q(sb.from('v_despesas').select('*').eq('situacao', 'lancada').order('id')), q(sb.from('v_pedidos_verba').select('id,contratacao_id,favorecido,valor_total,situacao').eq('tipo', 'adiantamento').in('situacao', ['solicitado', 'aprovado']).order('id'))]);
+  return [h('section', { class: 'bloco' }, h('h1', null, 'Conferir gastos'), ds.length ? [h('p', { class: 'mut' }, plural(ds.length, 'gasto espera', 'gastos esperam') + ' a sua conferência. Abra o comprovante e compare o valor, a data e a loja.'), ds.map(d => linhaGasto(d, { onde: true, L }))] : h('p', { class: 'mut' }, 'Nada para conferir agora.')),
+    ad.length ? h('section', { class: 'bloco' }, h('h2', null, 'Adiantamentos'), ad.map(a => h('div', { class: 'item' }, h('div', null, h('b', null, a.favorecido), h('small', null, a.situacao === 'solicitado' ? 'Falta aprovar' : 'Aprovado, falta pagar')), h('span', { class: 'valor' }, brl(a.valor_total)), a.contratacao_id ? h('a', { class: 'bot peq', href: '#/gastos/' + a.contratacao_id }, 'Abrir') : ''))) : ''];
 }
 
 if (CFG.teste) $('faixa').textContent = 'Versão de teste · só dados inventados';
