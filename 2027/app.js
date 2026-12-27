@@ -441,13 +441,15 @@ const PAG = { a_pedir_nota: ['Pedir a nota', ''], nota_pedida: ['Nota pedida', '
 let aberto = null, fichaId = null;
 // Tudo da página vem em duas buscas: os dados e as contas. A primeira depois de uma pausa demora, porque o servidor precisa preparar as contas.
 // Então ela começa quando a pessoa aponta para o trabalho, e um pedido vazio mantém tudo pronto enquanto alguém está usando a página.
-let adiantada = null, mexeu = Date.now();
-const novaBusca = id => Promise.all([rpc('ficha_dados', { p_contratacao: id }), rpc('ficha_contas', { p_contratacao: id })]).then(([d, k]) => ({ ...d, ...k, faltas: k.X.pendencias.filter(p => p.conta) }));
+// Dois pedidos frios ao mesmo tempo disputam o servidor: a busca espera o pedido vazio que já estiver no caminho.
+let adiantada = null, mexeu = Date.now(), esquentando = null;
+const buscar = id => Promise.all([rpc('ficha_dados', { p_contratacao: id }), rpc('ficha_contas', { p_contratacao: id })]).then(([d, k]) => ({ ...d, ...k, faltas: k.X.pendencias.filter(p => p.conta) }));
+const novaBusca = id => esquentando ? esquentando.then(() => buscar(id)) : buscar(id);
 const serve = (a, id) => a && a.id === id && (!a.em || Date.now() - a.em < 2000);          // resposta que ainda vem ou que acabou de chegar
 const adiantar = id => { if (serve(adiantada, id)) return; const a = adiantada = { id, em: 0, p: novaBusca(id) }; a.p.then(() => { a.em = Date.now(); }, () => { a.em = 1; }); };
 const buscaFicha = id => { const a = adiantada; adiantada = null; return serve(a, id) ? a.p.catch(() => novaBusca(id)) : novaBusca(id); };
-const aquecer = () => { if (EU && !document.hidden && Date.now() - mexeu < 180000 && /^(#\/(ficha\/.*)?)?$/.test(location.hash)) novaBusca(0).catch(() => {}); };
-for (const e of ['pointerdown', 'keydown', 'pointermove']) addEventListener(e, () => { mexeu = Date.now(); }, { passive: true });
+const aquecer = () => { if (EU && !esquentando && !document.hidden && Date.now() - mexeu < 180000 && /^(#\/(ficha\/.*)?)?$/.test(location.hash)) { const p = esquentando = buscar(0).catch(() => {}).then(() => { if (esquentando === p) esquentando = null; }); } };
+for (const e of ['pointerdown', 'keydown', 'pointermove']) addEventListener(e, () => { const parado = Date.now() - mexeu > 180000; mexeu = Date.now(); if (parado) aquecer(); }, { passive: true });
 setInterval(aquecer, 25000);
 async function ficha(id) {
   if (fichaId !== id) { fichaId = id; aberto = null; }
