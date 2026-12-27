@@ -31,7 +31,7 @@
   }
   // Só sugere o tipo de gasto quando tudo o que deu para reconhecer aponta para o mesmo lado
   const TIPOS = [['Figurino', /tecido|linha\b|bot[aã]o|bot[oõ]es|z[ií]per|agulha|cal[cç]a|camisa|vestido|sapato|meia\b|saia\b|algod[aã]o|malha|renda\b|aviamento|costura/i], ['Cenário e objetos', /tinta|madeira|compensado|parafuso|prego|mdf\b|spray|sarrafo|pincel|lixa\b|espuma/i],
-    ['Alimentação', /caf[eé]|p[aã]o\b|p[aã]es|[aá]gua min|suco|refei[cç]|almo[cç]o|marmit|lanche|biscoito|bolacha|fruta|banana|leite|queijo|presunto|refrigerante|sandu[ií]che/i], ['Hospedagem', /di[aá]ria|hospedagem|hotel/i], ['Transporte de Cenário', /frete|carreto/i],
+    ['Alimentação', /caf[eé]|p[aã]o\b|p[aã]es|[aá]gua min|suco|refei[cç]|almo[cç]o|marmit|lanche|biscoito|bolacha|fruta|banana|leite|queijo|presunto|refrigerante|sandu[ií]che/i], ['Hospedagem', /di[aá]ria|hospedagem|hotel/i], ['Transporte de Cenário', /frete|carreto/i], ['Táxi e Aplicativo', /\buber\b|99 ?pop|99 ?app|t[aá]xi|corrida/i], ['Passagens', /passage(m|ns)|bilhete/i], ['Combustível, Pedágio e Estacionamento', /gasolina|etanol|diesel|combust|ped[aá]gio|estaciona/i],
     ['Impressos', /impress[aã]o|banner|panfleto|cartaz|programa impresso|xerox/i], ['Material de consumo', /pilha|bateria|fita\b|papel|caneta|detergente|sab[aã]o|copo desc|[aá]lcool/i]];
   function tipoPelosItens(itens) { const a = new Set(itens.map(i => TIPOS.filter(t => t[1].test(i)).map(t => t[0])).filter(t => t.length).map(t => t.length === 1 ? t[0] : '?')); return a.size === 1 && !a.has('?') ? [...a][0] : undefined; }
   function lerNota(texto, compradores, hoje) {

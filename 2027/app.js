@@ -26,6 +26,8 @@ const hoje = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/S
 // Na fase de testes dá para simular datas futuras; no uso de verdade, o que já aconteceu não pode estar no futuro
 const ATE = () => CFG.teste ? null : hoje(), AJUDA_DATA = CFG.teste ? 'Na fase de testes, vale qualquer data.' : null;
 const periodo = c => !c.data_inicio ? 'Sem data' : c.data_fim && c.data_fim !== c.data_inicio ? data(c.data_inicio) + ' a ' + data(c.data_fim) : data(c.data_inicio);
+// Mesma ordem dos grupos de itens da PCAP
+const GRUPOS_SESC = ['Cachê', 'Equipe', 'Licenças e direitos autorais', 'Serviço especializado', 'Comunicação', 'Documentação obrigatória', 'Transporte e logística', 'Alimentação', 'Materiais'];
 const plural = (n, um, varios) => n + ' ' + (Number(n) === 1 ? um : varios);
 const semAcento = t => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9' -]/g, ' ').replace(/\s+/g, ' ').trim();
 let relogio;
@@ -314,13 +316,18 @@ async function nova() {
 async function orcamentoDaEquipe(id) {
   const [ver] = await q(sb.from('orcamento_versoes').select('id,travada').eq('contratacao_id', id).eq('tipo', 'enviado').order('numero', { ascending: false }).limit(1));
   if (!ver || ver.travada) throw new Error('Este orçamento já está travado.');
-  const [eq, li] = await Promise.all([q(sb.from('v_equipe').select('*').eq('contratacao_id', id).is('removida_em', null).order('id')), q(sb.from('orcamento_linhas').select('id,rubrica_id').eq('versao_id', ver.id))]);
+  const [eq, li] = await Promise.all([q(sb.from('v_equipe').select('*').eq('contratacao_id', id).is('removida_em', null).order('id')), q(sb.from('orcamento_linhas').select('id,rubrica_id,valor_unitario,observacao').eq('versao_id', ver.id))]);
   if (!eq.length) return;
   const g = new Map();
-  for (const e of eq) { const k = [e.rubrica_id, e.quantidade, e.valor_unitario].join('|'), l = g.get(k); if (l) l.pessoas++; else g.set(k, { versao_id: ver.id, rubrica_id: e.rubrica_id, pessoas: 1, quantidade: e.quantidade, valor_unitario: e.valor_unitario ?? 0, ordem: e.rubrica_id }); }
+  // Pessoa ainda sem cachê fica com o valor que já estava no orçamento. A observação escrita também continua.
+  const antiga = r => li.find(l => l.rubrica_id === r) || {}, comObs = new Set();
+  for (const e of eq) {
+    const valor = e.valor_unitario ?? antiga(e.rubrica_id).valor_unitario ?? 0, k = [e.rubrica_id, e.quantidade, valor].join('|'), l = g.get(k); if (l) { l.pessoas++; continue; }
+    g.set(k, { versao_id: ver.id, rubrica_id: e.rubrica_id, pessoas: 1, quantidade: e.quantidade, valor_unitario: valor, ordem: e.rubrica_id, observacao: comObs.has(e.rubrica_id) ? null : antiga(e.rubrica_id).observacao ?? null }); comObs.add(e.rubrica_id);
+  }
   await q(sb.from('orcamento_linhas').insert([...g.values()]));
-  // Sai também a rubrica que exige nome e não tem mais ninguém na equipe
-  const rub = new Set([...eq.map(e => e.rubrica_id), ...(await listas()).rubricas.filter(r => r.precisa_nome).map(r => r.id)]), velhas = li.filter(l => rub.has(l.rubrica_id)).map(l => l.id);
+  // Item sem ninguém na equipe continua na lista, e o passo 2 avisa que falta o nome
+  const rub = new Set(eq.map(e => e.rubrica_id)), velhas = li.filter(l => rub.has(l.rubrica_id)).map(l => l.id);
   if (velhas.length) await q(sb.from('orcamento_linhas').delete().in('id', velhas));
 }
 
@@ -419,9 +426,28 @@ async function ficha(id) {
     h('details', { open: !nomePrevisto }, h('summary', null, nomePrevisto ? 'Mudar o CNPJ previsto' : 'Escolher o CNPJ previsto'), form({ id: k('previsto'), principal: false, botao: 'Salvar CNPJ previsto', campos: [{ nome: 'e', rot: 'Empresa', tipo: 'lista', opcoes: L.empresas.filter(e => e.cnpj), valor: bruto.empresa_prevista_id, larga: true }], enviar: async v => { await rpc('prever_cnpj', { p_contratacao: id, p_empresa: Number(v.e) }); await depois('CNPJ previsto salvo. O total já foi recalculado.', k('previsto')); } }))];
   const ehGasto = l => (L.rubricas.find(r => r.id === l.rubrica_id) || {}).aceita_gasto, pais = new Set(L.rubricas.map(r => r.dentro_de).filter(Boolean));
   const temDesp = !versao || linhas.some(l => l.versao_id === versao.id && Number(l.total) > 0 && ehGasto(l));
-  // A PCAP em duas partes: equipe e gastos, cada uma com a sua soma
-  const separada = (li, linha) => [['Equipe e outros custos', li.filter(l => !ehGasto(l))], ['Previsão de gastos', li.filter(ehGasto)]].map(([t, ls]) => ls.length ? [h('h4', { class: 'linha entre' }, h('span', null, t), h('span', { class: 'valor' }, brl(soma(ls, 'total')))), ls.map(linha)] : '');
-  const contaLinha = l => h('div', null, h('b', null, l.rubrica), h('small', null, ehGasto(l) && Number(l.pessoas) === 1 && Number(l.quantidade) === 1 ? 'Verba' : [ehGasto(l) ? Number(l.pessoas).toLocaleString('pt-BR') : plural(Number(l.pessoas).toLocaleString('pt-BR'), 'pessoa', 'pessoas'), ' × ', Number(l.quantidade).toLocaleString('pt-BR'), ' × ', brl(l.valor_unitario)]));
+  // A PCAP em duas partes, equipe e gastos, com a soma de cada grupo do Sesc
+  const grupos = ls => [...new Set([...GRUPOS_SESC, ...ls.map(l => l.grupo_sesc || 'Outros')])].map(g => [g, ls.filter(l => (l.grupo_sesc || 'Outros') === g)]).filter(([, x]) => x.length);
+  const separada = (li, linha) => [['Equipe e outros custos', li.filter(l => !ehGasto(l))], ['Previsão de gastos', li.filter(ehGasto)]].map(([t, ls]) => ls.length ? [h('h4', { class: 'linha entre' }, h('span', null, t), h('span', { class: 'valor' }, brl(soma(ls, 'total')))),
+    grupos(ls).map(([g, x]) => [h('p', { class: 'grupo linha entre' }, h('span', null, g), h('span', null, brl(soma(x, 'total')))), x.map(linha)])] : '');
+  const nomesDe = l => { const n = time.filter(e => e.rubrica_id === l.rubrica_id).map(e => e.pessoa); return n.length && linhas.filter(x => x.versao_id === l.versao_id && x.rubrica_id === l.rubrica_id).length === 1 ? n.join(', ') : ''; };
+  const contaLinha = (l, nomes) => h('div', null, h('b', null, l.rubrica), h('small', null, ehGasto(l) && Number(l.pessoas) === 1 && Number(l.quantidade) === 1 ? 'Verba' : [ehGasto(l) ? Number(l.pessoas).toLocaleString('pt-BR') : plural(Number(l.pessoas).toLocaleString('pt-BR'), 'pessoa', 'pessoas'), ' × ', Number(l.quantidade).toLocaleString('pt-BR'), ' × ', brl(l.valor_unitario)]),
+    l.nome_sesc && l.nome_sesc !== l.rubrica ? h('small', null, 'No site do Sesc: ' + l.nome_sesc) : '', l.observacao || nomes ? h('small', null, 'Observação: ' + (l.observacao || nomes)) : '');
+  // Tudo o que costuma entrar numa PCAP e ainda não está neste orçamento, para preencher de uma vez
+  const completarForm = li => {
+    const tem = new Set(li.map(l => l.rubrica_id)), faltam = L.rubricas.filter(r => !r.aceita_gasto && !tem.has(r.id)); if (!faltam.length) return '';
+    const conta = h('p', { role: 'status' }), num = t => Number(t) || 0;
+    const somar = els => { const s = faltam.reduce((a, r) => a + Math.round(num(els['p' + r.id].value) * num(els['q' + r.id].value) * (dinheiro(els['v' + r.id].value) || 0) * 100), 0) / 100; conta.replaceChildren('Soma do que vai entrar: ', h('b', null, brl(s))); };
+    const f = form({ id: k('completar') + versao.id, principal: false, botao: 'Incluir os itens preenchidos', aoMudar: (v, els) => somar(els),
+      campos: faltam.flatMap(r => [{ nome: 'p' + r.id, rot: 'Pessoas', tipo: 'numero', valor: 1 }, { nome: 'q' + r.id, rot: { apresentacoes: 'Apresentações', dias: 'Dias', verba: 'Vezes' }[r.unidade], tipo: 'numero', valor: r.unidade === 'apresentacoes' ? bruto.apresentacoes || 1 : 1, passo: '0.5', min: 0.5 }, { nome: 'v' + r.id, rot: 'Valor', tipo: 'dinheiro', obrig: false, quieto: true }]),
+      enviar: async v => {
+        const novas = faltam.filter(r => v['v' + r.id] > 0).map(r => ({ versao_id: versao.id, rubrica_id: r.id, pessoas: v['p' + r.id], quantidade: v['q' + r.id], valor_unitario: v['v' + r.id], ordem: r.id }));
+        if (!novas.length) throw new Error('Escreva o valor de pelo menos um item.');
+        await q(sb.from('orcamento_linhas').insert(novas)); await depois(novas.length === 1 ? 'Item incluído no orçamento.' : novas.length + ' itens incluídos no orçamento.', k('completar') + versao.id);
+      } });
+    f.querySelector('.grade').replaceWith(h('div', null, grupos(faltam).map(([g, rs]) => [h('p', { class: 'grupo' }, g), rs.map(r => h('fieldset', { class: 'itemorc' }, h('legend', null, r.nome), ['p', 'q', 'v'].map(x => f.els[x + r.id].closest('.campo'))))]), conta)); somar(f.els);
+    return h('details', null, h('summary', null, 'Completar com outros itens da PCAP'), h('p', { class: 'mut' }, 'Escreva o valor só do que vai ter. O que ficar sem valor não entra. Quem precisa de nome na equipe aparece depois na lista do que falta.'), f);
+  };
   const preverForm = li => {
     const gs = li.filter(ehGasto), num = gs.filter(l => pais.has(l.rubrica_id)), junto = soma(num, 'total'), total = id => soma(gs.filter(l => l.rubrica_id === id), 'total'), conta = h('p', { role: 'status' }), hoje1 = junto ? soma(gs, 'total') : 0;
     const f = form({ id: k('gastos') + versao.id, principal: false, botao: 'Salvar previsão de gastos', campos: camposGastos(L, id => total(id) ? comCentavos(total(id)) : ''), aoMudar: (v, els) => somaGastos(L, els, conta, hoje1),
@@ -433,12 +459,13 @@ async function ficha(id) {
   const verOrc = () => {
     if (!versao) return so('Sem orçamento.');
     const li = linhas.filter(l => l.versao_id === versao.id), r = resumo.find(x => x.versao_id === versao.id);
-    const campos = l => [{ nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas.filter(r => !pais.has(r.id) || (l && l.rubrica_id === r.id)), valor: l && l.rubrica_id }, { nome: 'p', rot: 'Pessoas', tipo: 'numero', valor: l ? l.pessoas : 1 }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: l ? l.quantidade : 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações, dias ou 1 se for verba' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: l ? String(l.valor_unitario).replace('.', ',') : '' }];
-    const dados = v => ({ rubrica_id: Number(v.r), pessoas: v.p, quantidade: v.q, valor_unitario: v.v });
+    const campos = l => [{ nome: 'r', rot: 'Rubrica', tipo: 'lista', opcoes: L.rubricas.filter(r => !pais.has(r.id) || (l && l.rubrica_id === r.id)), valor: l && l.rubrica_id }, { nome: 'p', rot: 'Pessoas', tipo: 'numero', valor: l ? l.pessoas : 1 }, { nome: 'q', rot: 'Quantidade', tipo: 'numero', valor: l ? l.quantidade : 1, passo: '0.5', min: 0.5, ajuda: 'Apresentações, dias ou 1 se for verba' }, { nome: 'v', rot: 'Valor', tipo: 'dinheiro', valor: l ? String(l.valor_unitario).replace('.', ',') : '' }, { nome: 'o', rot: 'Observação para o Sesc', obrig: false, larga: true, valor: (l && l.observacao) || '' }];
+    const dados = v => ({ rubrica_id: Number(v.r), pessoas: v.p, quantidade: v.q, valor_unitario: v.v, observacao: v.o });
     return [h('div', { class: 'linha entre' }, h('h3', null, 'Orçamento para o Sesc' + (versoes.length > 1 ? ', versão ' + versao.numero : '')), versao.travada ? tag('Travado: já foi enviado') : ''),
-      separada(li, l => h('div', { class: 'item' }, contaLinha(l), h('span', { class: 'valor' }, brl(l.total)),
+      separada(li, l => h('div', { class: 'item' }, contaLinha(l, nomesDe(l)), h('span', { class: 'valor' }, brl(l.total)),
         livre ? h('div', { class: 'linha' }, h('button', { type: 'button', class: 'peq', onclick: () => janela('Mudar ' + l.rubrica, '', campos(l), 'Salvar', async v => { await mudou(sb.from('orcamento_linhas').update(dados(v)).eq('id', l.id)); await depois('Linha salva.'); }) }, 'Mudar'), acao('Apagar', async () => { await mudou(sb.from('orcamento_linhas').delete().eq('id', l.id)); await depois('Linha apagada.'); })) : '')),
       r ? h('div', { class: 'totais' }, [['Soma', r.subtotal], ['Produção (' + Number(r.producao_pct).toLocaleString('pt-BR') + '%)', r.producao], [r.imposto_pct === null ? 'Impostos' : 'Impostos (' + Number(r.imposto_pct).toLocaleString('pt-BR') + '%)', r.imposto_pct === null ? null : r.impostos]].map(([a, b]) => h('div', null, h('span', null, a), h('span', { class: 'valor' }, b === null ? (bruto.empresa_id || bruto.empresa_prevista_id ? 'falta cadastrar' : 'escolha o CNPJ previsto') : brl(b)))), h('div', { class: 't' }, h('span', null, r.imposto_pct === null ? 'Total sem impostos' : 'Total'), h('span', { class: 'valor' }, brl(r.total)))) : '',
+      livre ? completarForm(li) : '',
       livre ? preverForm(li) : '',
       livre ? [h('div', { class: 'linha' }, time.length ? acao('Preencher com a equipe', async () => { await orcamentoDaEquipe(id); await depois('Orçamento atualizado com a equipe.'); }, '') : ''), h('details', null, h('summary', null, 'Incluir linha no orçamento'), form({ id: k('linha'), principal: false, botao: 'Incluir linha', campos: campos(), enviar: async v => { await q(sb.from('orcamento_linhas').insert({ versao_id: versao.id, ordem: Number(v.r), ...dados(v) })); await depois('Linha incluída.', k('linha')); } }))] : '',
       P && versao.travada && !esperando ? acao('Criar nova versão para mudar', async () => { await rpc('nova_versao_orcamento', { p_versao: versao.id }); await depois('Nova versão criada. A anterior continua guardada.'); }, 'pri') : ''];
