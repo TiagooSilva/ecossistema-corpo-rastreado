@@ -349,16 +349,21 @@ async function carta({ chave, guardar, titulo, vars, para, explica, feito, envia
   const falta = h('p', { class: 'falta' }, 'Falta completar o que está entre colchetes: [complete aqui].'), ver = () => falta.classList.toggle('oculto', !tx.value.includes('[complete aqui'));
   for (const e of [as, tx]) e.addEventListener('input', () => { memo.por(K, { as: as.value, tx: tx.value }); erro.classList.add('oculto'); ver(); });
   const falha = e => { erro.textContent = e.message; erro.classList.remove('oculto'); erro.scrollIntoView({ block: 'nearest' }); }, tenta = (rot, f, cls = '') => acao(rot, async () => { try { await f(); } catch (e) { falha(e); } }, cls);
+  const andamento = h('p', { class: 'nota oculto', role: 'status' }), dizer = (t, abrir) => { andamento.replaceChildren(t, ...(abrir ? [' ', h('a', { href: 'https://mail.google.com/mail/#drafts', target: '_blank', rel: 'noopener noreferrer' }, 'Abrir meus rascunhos')] : [])); andamento.classList.toggle('oculto', !t); };
   const rascunho = async () => {
+    erro.classList.add('oculto');
     if (tx.value.includes('[complete aqui')) throw new Error('Complete antes o que está entre colchetes.');
+    dizer('Criando o rascunho. Leva uns 10 segundos.');
+    try {
     const { data: { session } } = await sb.auth.getSession(), r = await fetch(CFG.rascunho, { method: 'POST', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ entrada: session.access_token, chave, assunto: as.value, corpo: tx.value }), signal: AbortSignal.timeout(60000) }), j = await r.json();
-    if (!j.ok) throw new Error(j.erro || 'Não consegui criar o rascunho. Copie o texto.'); aviso(j.anexo ? 'O rascunho está no seu e-mail, com o informativo anexado. Revise e envie por lá.' : 'O rascunho está no seu e-mail. Revise e envie por lá.');
+    if (!j.ok) throw new Error(j.erro || 'Não consegui criar o rascunho. Copie o texto.'); dizer(j.anexo ? 'Pronto. O rascunho está no seu e-mail, com o informativo anexado. Revise e envie por lá.' : 'Pronto. O rascunho está no seu e-mail. Revise e envie por lá.', true);
+    } catch (e) { dizer(''); throw e.name === 'TimeoutError' ? new Error('Demorou demais. Veja se o rascunho já está no seu e-mail antes de tentar de novo.') : e; }
   };
   ver();
   d.append(h('h2', null, titulo), h('p', { class: 'nota' }, explica || 'O texto já está pronto. Revise, mude o que quiser e envie pelo seu e-mail. O sistema não envia nada sozinho.'),
     h('p', null, 'Para: ', h('b', null, dest || 'falta o e-mail no cadastro desta pessoa'), CFG.teste ? h('small', { class: 'mut' }, ' (na fase de testes, mande só para você)') : ''), falta,
     h('div', { class: 'campo' }, h('label', { for: n + 'a' }, 'Assunto'), as), h('div', { class: 'campo' }, h('label', { for: n + 't' }, 'Mensagem'), tx),
-    m.anexo ? h('p', null, CFG.rascunho ? 'Vai anexado sozinho no rascunho: ' : 'Anexe também: ', h('a', { href: m.anexo, target: '_blank', rel: 'noopener noreferrer' }, 'Informativo 001/2026')) : chave === 'acordo' ? h('p', { class: 'mut' }, 'Lembre de anexar o Informativo 001/2026.') : '', erro,
+    m.anexo ? h('p', null, CFG.rascunho ? 'Vai anexado sozinho no rascunho: ' : 'Anexe também: ', h('a', { href: m.anexo, target: '_blank', rel: 'noopener noreferrer' }, 'Informativo 001/2026')) : chave === 'acordo' ? h('p', { class: 'mut' }, 'Lembre de anexar o Informativo 001/2026.') : '', erro, andamento,
     h('div', { class: 'linha' }, CFG.rascunho ? tenta('Criar rascunho no meu e-mail', rascunho, 'pri') : '', tenta('Copiar a mensagem', () => copiar(tx.value, tx), CFG.rascunho ? '' : 'pri'), tenta('Copiar o assunto', () => copiar(as.value, as)), h('a', { class: 'bot', href: 'https://mail.google.com/mail/?view=cm&fs=1', target: '_blank', rel: 'noopener noreferrer' }, 'Abrir e-mail novo')),
     h('div', { class: 'linha' }, feito ? tenta(feito, async () => { await enviar(as.value.trim(), tx.value.trim()); memo.tirar(K); d.close(); }) : '', h('button', { type: 'button', class: 'txt', onclick: () => { memo.tirar(K); as.value = preencher(m.assunto, v); tx.value = preencher(m.corpo, v); ver(); } }, 'Voltar ao texto padrão'), h('button', { type: 'button', class: 'txt', onclick: () => d.close() }, 'Fechar')));
   d.addEventListener('close', () => d.remove()); document.body.append(d); d.showModal(); d.scrollTop = 0; return d;
