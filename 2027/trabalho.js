@@ -12,7 +12,7 @@ window.criarTrabalho = ({ h, sb, q, rpc, brl, data, quando, hoje, plural, soma, 
   const vendo = (els, regra) => { for (const [k, v] of Object.entries(regra)) els[k].closest('.campo').classList.toggle('oculto', !v); };
   const periodoDe = (a, b) => a === b ? data(a) : data(a) + ' a ' + data(b);
   const trocar = (onde, ...n) => onde.replaceChildren(...n.flat(9).filter(x => x !== '' && x !== null && x !== undefined));
-  let docs; const documentos = async () => { if (!window.documentoEmPdf) await (docs = docs || new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'ficha/documentos.js?v=19'; s.onload = ok; s.onerror = () => { docs = null; no(new Error('Não consegui preparar o PDF. Confira a internet e tente de novo.')); }; document.head.append(s); })); };
+  let docs; const documentos = async () => { if (!window.documentoEmPdf) await (docs = docs || new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'ficha/documentos.js?v=20'; s.onload = ok; s.onerror = () => { docs = null; no(new Error('Não consegui preparar o PDF. Confira a internet e tente de novo.')); }; document.head.append(s); })); };
   const recibosPdf = async (rs, nome) => { await documentos(); baixar(await window.recibosEmPdf(rs), nome); };
 
   // ---------- links para a equipe ----------
