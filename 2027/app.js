@@ -252,13 +252,13 @@ async function lista() {
     filtros.replaceChildren(...F.map(([n, fn], i) => h('button', { type: 'button', class: 'peq', 'aria-pressed': String(i === f), onclick: () => { f = i; memo.por('filtro', i); desenha(); } }, n + ' (' + cs.filter(fn).length + ')')));
     if (!F[f]) f = 0;
     const v = cs.filter(F[f][1]).sort((a, b) => f === 3 ? porFim.get(b.id).dias_parado - porFim.get(a.id).dias_parado : 0).filter(c => semAcento([c.espetaculo, c.local, c.cidade].join(' ')).includes(semAcento(t)));
-    corpo.replaceChildren(...(v.length ? v.map(c => h('a', { class: 'cartao', href: '#/ficha/' + c.id },
+    corpo.replaceChildren(...(v.length ? v.map(c => h('a', { class: 'cartao', href: '#/ficha/' + c.id, onpointerenter: () => adiantar(c.id), onfocus: () => adiantar(c.id) },
       h('div', { class: 'linha entre' }, h('h3', null, c.espetaculo), prontas.has(c.id) ? tag('Finalizado', 'ok') : porFim.has(c.id) ? tag(porFim.get(c.id).pendencias.length ? (porFim.get(c.id).equipe_paga ? 'Equipe paga, com pendências' : 'Falta finalizar') : 'Pronto para finalizar', porFim.get(c.id).pendencias.length ? 'alerta' : 'ok') : tag(...SIT[c.situacao])),
       h('div', null, c.local, ' · ', periodo(c), c.apresentacoes ? ' · ' + plural(c.apresentacoes, 'apresentação', 'apresentações') : ''),
       ativa(c) && c.passo_atual ? h('div', { class: 'agora' }, h('b', null, 'Agora: ' + c.nome_passo), ' · com ' + c.com_quem, c.ate_quando ? ' · até ' + data(c.ate_quando) : '', c.atrasados ? [' ', tag(plural(c.atrasados, 'passo atrasado', 'passos atrasados'), 'ruim')] : '') : '', porFim.has(c.id) ? resumoFim(porFim.get(c.id)) : ''))
       : [h('p', { class: 'mut' }, cs.length ? f === 3 ? 'Nenhum trabalho esquecido.' : 'Nenhuma contratação aqui.' : 'Ainda não há contratações. Comece pela primeira.')]));
   };
-  desenha();
+  desenha(); aquecer();
   return h('section', { class: 'bloco' }, h('div', { class: 'linha entre' }, h('h1', null, 'Contratações'), h('a', { class: 'bot pri', href: '#/nova' }, 'Nova contratação')), filtros,
     cs.length > 5 ? h('div', { class: 'campo' }, h('input', { type: 'search', 'aria-label': 'Procurar', placeholder: 'Procurar peça ou unidade', oninput: e => { t = e.target.value; desenha(); } })) : '', corpo);
 }
@@ -439,9 +439,18 @@ const DOC = { ok: ['Certo', 'ok'], conferir: ['Falta conferir', 'alerta'], refaz
 const ACO = { falta: ['Falta enviar', 'ruim'], mudou: ['Mudou: enviar de novo', 'ruim'], enviado: ['Esperando resposta', 'alerta'], confirmado: ['De acordo', 'ok'] };
 const PAG = { a_pedir_nota: ['Pedir a nota', ''], nota_pedida: ['Nota pedida', 'alerta'], nota_recebida: ['Nota recebida', 'alerta'], pago: ['Pago', 'ok'], cancelado: ['Cancelado', ''] };
 let aberto = null, fichaId = null;
+// A primeira busca depois de uma pausa demora, porque o servidor precisa preparar as contas. Então ela começa quando a pessoa aponta para o trabalho,
+// e um pedido vazio mantém as contas prontas enquanto alguém está usando a página.
+let adiantada = null, mexeu = Date.now();
+const serve = (a, id) => a && a.id === id && (!a.em || Date.now() - a.em < 2000);          // resposta que ainda vem ou que acabou de chegar
+const adiantar = id => { if (serve(adiantada, id)) return; const a = adiantada = { id, em: 0, p: rpc('ficha_dados', { p_contratacao: id }) }; a.p.then(() => { a.em = Date.now(); }, () => { a.em = 1; }); };
+const buscaFicha = id => { const a = adiantada, novo = () => rpc('ficha_dados', { p_contratacao: id }); adiantada = null; return serve(a, id) ? a.p.catch(novo) : novo(); };
+const aquecer = () => { if (EU && !document.hidden && Date.now() - mexeu < 180000 && /^(#\/(ficha\/.*)?)?$/.test(location.hash)) sb.rpc('ficha_dados', { p_contratacao: 0 }).then(() => {}, () => {}); };
+for (const e of ['pointerdown', 'keydown', 'pointermove']) addEventListener(e, () => { mexeu = Date.now(); }, { passive: true });
+setInterval(aquecer, 25000);
 async function ficha(id) {
   if (fichaId !== id) { fichaId = id; aberto = null; }
-  const [L, D] = await Promise.all([listas(), rpc('ficha_dados', { p_contratacao: id })]);          // tudo da página em uma busca só
+  const [L, D] = await Promise.all([listas(), buscaFicha(id)]);          // tudo da página em uma busca só
   const { c, bruto, passos, equipe, versoes, resumo, linhas, pend, pcap, docs, parcelas, pagos, decisoes, gs, acordos, conta, cacheEq, divisao, agenda, ajustes, adiant, acertos, fec, movs, faltas, X } = D;
   if (!c) return h('section', { class: 'bloco' }, h('h1', null, 'Contratação não encontrada'), h('p', null, 'Ela não existe ou não está com você.'), h('a', { class: 'bot', href: '#/' }, 'Voltar para a lista'));
   for (const p of passos) { if (p.passo === 3 && p.situacao === 'pendente') p.detalhe = 'Pronto para liberar'; if (p.passo === 11 && !parcelas.length) p.detalhe = 'Parcelas não cadastradas'; }
