@@ -10,6 +10,30 @@
   // Chave de acesso: 44 números que já trazem o CNPJ, a série e o número da nota
   function chaveCerta(c) { let s = 0, p = 2; for (let i = 42; i >= 0; i--) { s += c[i] * p; p = p === 9 ? 2 : p + 1; } return (s % 11 < 2 ? 0 : 11 - s % 11) === Number(c[43]) && ['55', '65', '59'].includes(c.slice(20, 22)) && cnpjCerto(c.slice(6, 20)); }
   const reais = t => Number(t.replace(/\s/g, '').replace(/\./g, '').replace(',', '.'));
+  // Itens da compra: ficam entre o cabeçalho da lista (ou a data e o CNPJ) e o total
+  const PRECO = /\d{1,3}(?:\.\d{3})+,\d{2}(?!\d)|\d+,\d{2}(?!\d)/g;
+  function lerItens(linhas) {
+    const fim = linhas.findIndex(l => /^(sub ?total|total|valor total|qtde?\.? ?(total|de itens|itens)|valor a pagar|valor l[ií]quido)/i.test(l)), ate = fim < 0 ? linhas.length : fim;
+    const servico = linhas.findIndex(l => /discrimina[cç][aã]o d|descri[cç][aã]o do servi[cç]o/i.test(l));
+    const cab = servico >= 0 ? servico : linhas.findIndex((l, i) => i < ate && /descri[cç][aã]o|c[oó]d(igo)?\b.*(desc|prod)|\bitem\b.*(c[oó]d|desc|qtd)|^produtos?\b/i.test(l)); if (cab < 0) return [];
+    const saida = [];
+    for (const l of linhas.slice(cab + 1, servico >= 0 && ate <= cab ? linhas.length : ate)) {
+      if (/cnpj|cpf|\bie\b|insc|extrato|danfe|documento auxiliar|tribut|desconto|acr[eé]scimo|^r\$|^valor|^chave|www\.|https?:|telefone/i.test(l)) continue;
+      const precos = l.match(PRECO), preco = precos && precos[precos.length - 1];
+      let nome = l.replace(/^#?\d{1,3}[ .\-]+\d{3,14}\s+(?=\S)/, '').replace(/^#?\d{1,3}[ .\-]+(?=\S)/, '').replace(/^\d{4,14}\s+/, '');
+      if (servico < 0) nome = nome.replace(/\s+\d+(?:[.,]\d+)?\s*(?:un|und|unid|pc|pç|p[cç]s|cx|kg|g|m|mt|mts|lt|l|par|rl|fd)?\s*[x*]\s*(?:r\$)?\s*[\d.,]+.*$/i, '').replace(PRECO, '').replace(/\s+\d+(?:[.,]\d+)?\s*(?:un|und|unid|pc|p[cç]s?|cx|kg|par|rl)\b\.?\s*[x*]?\s*$/i, '').replace(/\s+(?:r\$|x|\*)\s*$/i, '').replace(/\s+/g, ' ').trim();
+      const palavra = nome.replace(/\b(?:un|und|unid|pc|pcs|cx|kg|mt|mts|par|qtd|vl|unit|total|desc|c[oó]d|item|r)\b/gi, '').match(/[A-Za-zÀ-ú]/g) || [];
+      if (palavra.length >= 3) saida.push({ nome: nome.slice(0, 120), preco });
+      else if (preco && saida.length && !saida[saida.length - 1].preco) saida[saida.length - 1].preco = preco;   // a quantidade e o preço vieram na linha de baixo
+      if (saida.length >= 60) break;
+    }
+    return saida.map(i => i.nome + (i.preco && !i.nome.includes(i.preco) ? ' · R$ ' + i.preco : ''));
+  }
+  // Só sugere o tipo de gasto quando tudo o que deu para reconhecer aponta para o mesmo lado
+  const TIPOS = [['Figurino', /tecido|linha\b|bot[aã]o|bot[oõ]es|z[ií]per|agulha|cal[cç]a|camisa|vestido|sapato|meia\b|saia\b|algod[aã]o|malha|renda\b|aviamento|costura/i], ['Cenário e objetos', /tinta|madeira|compensado|parafuso|prego|mdf\b|spray|sarrafo|pincel|lixa\b|espuma/i],
+    ['Alimentação', /caf[eé]|p[aã]o\b|p[aã]es|[aá]gua min|suco|refei[cç]|almo[cç]o|marmit|lanche|biscoito|bolacha|fruta|banana|leite|queijo|presunto|refrigerante|sandu[ií]che/i], ['Hospedagem', /di[aá]ria|hospedagem|hotel/i], ['Transporte de Cenário', /frete|carreto/i],
+    ['Impressos', /impress[aã]o|banner|panfleto|cartaz|programa impresso|xerox/i], ['Material de consumo', /pilha|bateria|fita\b|papel|caneta|detergente|sab[aã]o|copo desc|[aá]lcool/i]];
+  function tipoPelosItens(itens) { const a = new Set(itens.map(i => TIPOS.filter(t => t[1].test(i)).map(t => t[0])).filter(t => t.length).map(t => t.length === 1 ? t[0] : '?')); return a.size === 1 && !a.has('?') ? [...a][0] : undefined; }
   function lerNota(texto, compradores, hoje) {
     const r = {}, linhas = String(texto || '').split(/\r?\n/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean), tudo = linhas.join('\n');
     const comprador = new Set((compradores || []).map(so));
@@ -39,6 +63,7 @@
     if (nome) r.fornecedor = nome.replace(/^(raz[aã]o social|nome)[: ]+/i, '').slice(0, 120);
     // Só os 4 últimos números, que o papel da maquininha mostra: "**** 1234" ou "final 1234"
     const finais = [...new Set([...tudo.matchAll(/(?:[*xX•]{3,}[*xX•\s.-]*|\bfinal[ :nº°.]*)(\d{4})(?!\d)/g)].map(m => m[1]))]; if (finais.length) r.finais = finais;
+    const itens = lerItens(linhas); if (itens.length) { r.itens = itens; r.sugere = tipoPelosItens(itens); }
     for (const k of Object.keys(r)) if (r[k] === undefined || r[k] === '') delete r[k];
     return r;
   }

@@ -80,3 +80,9 @@ form + div h3 { margin-top:22px; }
 dialog.foto { width:min(760px,calc(100vw - 24px)); } dialog.foto img { display:block; max-width:100%; max-height:65vh; margin:0 auto 14px; }
 @media (max-width:640px) { .gastos .cab { display:none; } .gastos summary, .gastos .tot { grid-template-columns:repeat(3,1fr); } .gastos summary b, .gastos .tot b { grid-column:1/-1; } .gastos .valor { text-align:left; font-size:15px; } .gastos .valor small { display:block; font-weight:500; color:var(--mut); } }
 .fotoB { margin:12px 0; } .bloco > .linha.entre + p { margin-top:8px; }
+dialog.carta { width:min(760px,calc(100vw - 24px)); max-height:92vh; } .carta textarea { min-height:300px; font-size:16px; } .carta .linha { margin-top:12px; } .texto { white-space:pre-wrap; overflow-wrap:anywhere; }
+textarea[rows] { min-height:0; } .itens { border:0; padding:0; margin:2px 0; } .itens summary { font-size:15px; padding:2px 0; } .itens ul { margin:0; padding-left:20px; font-size:15px; } ol.mut { padding-left:22px; margin:0 0 10px; }
+.etapas { padding-left:24px; } .etapas li { padding:3px 0; color:var(--mut); } .etapas .ok { color:#0b6b2e; } .etapas .agora1 { color:#000; font-weight:800; }
+dl { display:grid; grid-template-columns:minmax(120px,230px) 1fr; gap:4px 14px; margin:8px 0 16px; } dt { color:var(--mut); } dd { margin:0; font-weight:500; overflow-wrap:anywhere; } a.tag { text-decoration:underline; }
+.grade h2.larga { margin:14px 0 10px; } .assina { display:grid; grid-template-columns:1fr 1fr; gap:40px; margin-top:60px; } .assina span { border-top:1px solid #000; padding-top:6px; text-align:center; }
+@media print { body { background:#fff; font-size:12px; } #faixa, #topo, #aviso, .naoImprime { display:none !important; } main { margin:0; max-width:none; } .folha { border:0; box-shadow:none; background:#fff; padding:0; } .folha h1 { font-size:22px; } .folha h2 { font-size:15px; } .folha dl { gap:2px 12px; margin:4px 0 10px; } }
